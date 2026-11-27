@@ -4,13 +4,12 @@ use gpui_kit::Context;
 use crate::app_state::{AppEvent, AppState};
 use crate::runtime;
 
-const ORGID_PREFIX: &str = "8:orgid:";
 
 pub fn user_mri(user_id: &str) -> String {
     if user_id.starts_with("8:") {
         user_id.to_owned()
     } else {
-        format!("{ORGID_PREFIX}{user_id}")
+        session::user_mri(user_id)
     }
 }
 

@@ -6,11 +6,19 @@ use super::RealtimeConfig;
 pub const DEFAULT_TROUTER_HOST: &str = "go-eu.trouter.teams.microsoft.com";
 const DISCOVER_BODY: &str = include_str!("../../assets/discover_host.js");
 const TROUTER_DOMAIN: &str = ".trouter.teams.microsoft.com";
+/// Teams Free (personal accounts) connects to the consumer Trouter.
+pub const PERSONAL_TROUTER_HOST: &str = "go.trouter.skype.com";
+const PERSONAL_TROUTER_DOMAIN: &str = ".trouter.skype.com";
 
 /// The bearer is sent to this host, so only Microsoft Trouter names pass.
 pub fn is_trouter_host(host: &str) -> bool {
-    host.len() > TROUTER_DOMAIN.len()
-        && host.ends_with(TROUTER_DOMAIN)
+    let domain = if session::personal_account() {
+        PERSONAL_TROUTER_DOMAIN
+    } else {
+        TROUTER_DOMAIN
+    };
+    host.len() > domain.len()
+        && host.ends_with(domain)
         && host.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'.' || byte == b'-'
         })
@@ -27,6 +35,9 @@ fn authz_scope() -> Scope {
 }
 
 pub(super) async fn resolve(session: &Session, config: &RealtimeConfig) -> String {
+    if session::personal_account() {
+        return PERSONAL_TROUTER_HOST.to_owned();
+    }
     if let Some(host) = config.host.as_deref().filter(|host| is_trouter_host(host)) {
         return host.to_owned();
     }

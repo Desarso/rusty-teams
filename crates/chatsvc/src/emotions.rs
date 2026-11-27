@@ -5,7 +5,6 @@ use crate::error::Result;
 use crate::messages::{MessageTransport, Messages, ensure_success};
 use crate::window::WindowDirection;
 
-const ORGID_PREFIX: &str = "8:orgid:";
 const ANNOTATION_KEYS: [&str; 3] = ["follow", "star", "acks"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,7 +21,7 @@ pub struct MessageEmotions {
 }
 
 pub fn user_id_from_mri(mri: &str) -> &str {
-    mri.strip_prefix(ORGID_PREFIX).unwrap_or(mri)
+    session::mri_user_id(mri).unwrap_or(mri)
 }
 
 fn reactions(emotions: Option<&Value>) -> Vec<EmotionReaction> {

@@ -7,7 +7,6 @@ use crate::messages::{encode, ensure_success};
 use crate::pins::{CsaTransport, DEFAULT_REGION, SessionTransport};
 
 const SKYPE_SCOPE: &str = "user_impersonation";
-const ORGID_PREFIX: &str = "8:orgid:";
 const LIVE_PREFIX: &str = "8:live:";
 const PROFILE_QUERY: &str =
     "isMailAddress=false&enableGuest=true&includeIBBarredUsers=true&skypeTeamsInfo=true";
@@ -77,7 +76,7 @@ impl<T: CsaTransport> UserProfiles<T> {
         for chunk in user_ids.chunks(PROFILES_PER_REQUEST) {
             let mris: Vec<Value> = chunk
                 .iter()
-                .map(|user_id| json!(format!("{ORGID_PREFIX}{user_id}")))
+                .map(|user_id| json!(session::user_mri(user_id)))
                 .collect();
             let answer = self
                 .transport
@@ -139,7 +138,7 @@ fn profile_user_id(profile: &Value) -> Option<String> {
         return Some(id);
     }
     let mri = profile.get("mri").and_then(Value::as_str)?;
-    if let Some(id) = mri.strip_prefix(ORGID_PREFIX).filter(|id| !id.is_empty()) {
+    if let Some(id) = session::mri_user_id(mri).filter(|id| !id.is_empty()) {
         return Some(id.to_owned());
     }
     mri.starts_with(LIVE_PREFIX)

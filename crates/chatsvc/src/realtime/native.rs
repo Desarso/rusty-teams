@@ -101,6 +101,11 @@ pub(super) fn registration_body(ringable: bool, endpoint_id: &str, surl: &str) -
     if ringable {
         description["productContext"] = json!("");
     }
+    if session::personal_account() && !ringable {
+        // Teams Free (TFL) pushes chat events only to its own worker template.
+        description["templateKey"] = json!("TeamsCDLWebWorker_2.7");
+        description["productContext"] = json!("TFL");
+    }
     json!({
         "clientDescription": description,
         "registrationId": endpoint_id, "nodeId": "",
@@ -297,6 +302,9 @@ fn now_ms() -> i64 {
 }
 
 fn status_payload(kind: &str, detail: &str) -> String {
+    if std::env::var_os("TEAMS_REALTIME_LOG").is_some() {
+        eprintln!("realtime: {kind} {detail}");
+    }
     json!({"channel": "status", "kind": kind, "detail": detail}).to_string()
 }
 
@@ -371,6 +379,11 @@ impl NativeTrouter {
     }
 
     pub(super) async fn token(&mut self) -> session::Result<String> {
+        if session::personal_account() {
+            let token = self.session.personal_skype_token(self.force_refresh).await;
+            self.force_refresh = false;
+            return token;
+        }
         let value = self
             .session
             .run_with_token(
@@ -561,9 +574,15 @@ impl NativeTrouter {
         };
         match frame.kind {
             '1' => {
-                let authenticate = json!({"name": "user.authenticate", "args": [{"headers": {
-                    "X-Ms-Test-User": "False", "Authorization": format!("Bearer {}", connection.token), "X-MS-Migration": "True",
-                }}]});
+                let authenticate = if session::personal_account() {
+                    json!({"name": "user.authenticate", "args": [{"headers": {
+                        "X-Ms-Test-User": "False", "X-Skypetoken": connection.token, "X-MS-Migration": "True",
+                    }}]})
+                } else {
+                    json!({"name": "user.authenticate", "args": [{"headers": {
+                        "X-Ms-Test-User": "False", "Authorization": format!("Bearer {}", connection.token), "X-MS-Migration": "True",
+                    }}]})
+                };
                 send(connection, format!("5:::{authenticate}")).await;
             }
             '2' => send(connection, "2::".to_owned()).await,
@@ -640,6 +659,10 @@ impl NativeTrouter {
                     Some(other) => other.to_string(),
                 };
                 let headers = request.get("headers").cloned().unwrap_or(Value::Null);
+                if std::env::var_os("TEAMS_REALTIME_LOG").is_some() {
+                    let preview: String = raw_body.chars().take(300).collect();
+                    eprintln!("realtime: frame {path} {preview}");
+                }
                 if self.config.forward_callbacks && path.starts_with(CALLBACK_PREFIX) {
                     connection.pending.insert(
                         request_id,

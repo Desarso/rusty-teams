@@ -7,7 +7,6 @@ use crate::messages::{MessageTransport, Messages, encode, ensure_success};
 
 const MEMBER_JOINED: &str = "ThreadActivity/MemberJoined";
 const TOPIC_UPDATE: &str = "ThreadActivity/TopicUpdate";
-const ORGID_PREFIX: &str = "8:orgid:";
 const PAGE_SIZE: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,7 +25,7 @@ pub struct ThreadActivity {
 }
 
 fn user_id(mri: &str) -> String {
-    mri.strip_prefix(ORGID_PREFIX).unwrap_or(mri).to_owned()
+    session::mri_user_id(mri).unwrap_or(mri).to_owned()
 }
 
 fn xml_value<'a>(content: &'a str, tag: &str) -> Option<&'a str> {

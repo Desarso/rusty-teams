@@ -5,7 +5,6 @@ use super::host::is_trouter_host;
 use crate::error::{Error, Result};
 
 const MAX_FIELD_LENGTH: usize = 256;
-const ORGID_PREFIX: &str = "8:orgid:";
 const HTTPS_PREFIX: &str = "https://";
 const NOTES_STREAM_PREFIX: &str = "19:teamsstream_notes_";
 const NOTES_CONVERSATION_ID: &str = "48:notes";
@@ -176,7 +175,7 @@ pub fn decode_payload(payload: &str) -> Result<RealtimeEvent> {
             entries
                 .into_iter()
                 .filter_map(|entry| {
-                    let user_id = entry.mri.strip_prefix(ORGID_PREFIX)?;
+                    let user_id = session::mri_user_id(&entry.mri)?;
                     Some(PresenceUpdate {
                         user_id: bounded(user_id.to_owned()),
                         availability: bounded(entry.availability),

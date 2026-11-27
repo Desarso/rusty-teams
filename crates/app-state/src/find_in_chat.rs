@@ -19,7 +19,6 @@ pub const HAS_ATTACHMENT_LABEL: &str = "Has attachment";
 pub const MENTIONS_LABEL: &str = "@Mentions";
 pub const THIS_MONTH: &str = "This month";
 pub const LAST_MONTH: &str = "Last month";
-const ORG_PREFIX: &str = "8:orgid:";
 
 pub fn no_results_with_filters(search_term: &str) -> String {
     format!("We couldn't find any results for '{search_term}' with the applied filters.")
@@ -130,8 +129,7 @@ impl FindFilters {
 }
 
 fn bare_user_id(user_id: &str) -> String {
-    user_id
-        .strip_prefix(ORG_PREFIX)
+    session::mri_user_id(user_id)
         .unwrap_or(user_id)
         .to_ascii_lowercase()
 }
@@ -144,7 +142,7 @@ pub fn user_mri(user_id: &str) -> String {
     if user_id.contains(':') {
         user_id.to_owned()
     } else {
-        format!("{ORG_PREFIX}{user_id}")
+        session::user_mri(user_id)
     }
 }
 

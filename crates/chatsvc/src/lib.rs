@@ -32,6 +32,7 @@ pub mod messages;
 pub mod messaging_policy;
 pub mod pins;
 pub mod post_follow;
+pub mod personal_contacts;
 pub mod presence;
 pub mod reactions;
 pub mod read_horizon;

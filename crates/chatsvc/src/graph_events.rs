@@ -217,6 +217,11 @@ fn user(mri: Option<&str>) -> Value {
 
 /// Graph names people and bots by the id after the last `:` of the MRI (`8:orgid:`, `28:`, `8:teamsvisitor:`).
 pub fn user_id(mri: &str) -> &str {
+    if session::personal_account()
+        && let Some(id) = session::mri_user_id(mri)
+    {
+        return id;
+    }
     mri.rsplit(':').next().unwrap_or(mri)
 }
 

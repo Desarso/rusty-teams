@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 
 use super::message::graph_message_json;
 
-pub(super) const ORGID_PREFIX: &str = "8:orgid:";
 const ONE_ON_ONE_SUFFIX: &str = "@unq.gbl.spaces";
 const OWNER_ROLE: &str = "admin";
 
@@ -52,7 +51,7 @@ pub fn thread_members(thread: &Value) -> Vec<NativeMember> {
         .into_iter()
         .flatten()
         .filter_map(|member| {
-            let user_id = member["id"].as_str()?.strip_prefix(ORGID_PREFIX)?;
+            let user_id = session::mri_user_id(member["id"].as_str()?)?;
             Some(NativeMember {
                 user_id: user_id.to_owned(),
                 owner: member["role"]
@@ -148,7 +147,7 @@ pub fn aggregator_members(chat: &Value) -> Vec<NativeMember> {
         .into_iter()
         .flatten()
         .filter_map(|member| {
-            let user_id = member["mri"].as_str()?.strip_prefix(ORGID_PREFIX)?;
+            let user_id = session::mri_user_id(member["mri"].as_str()?)?;
             Some(NativeMember {
                 user_id: user_id.to_owned(),
                 owner: member["role"]

@@ -9,8 +9,8 @@ use serde_json::Value;
 use session::Session;
 
 use super::chat::{
-    NativeMember, ORGID_PREFIX, aggregator_members, chat_type, graph_chat,
-    graph_chat_from_aggregator, graph_member, is_team_thread, one_on_one_ids, thread_members,
+    NativeMember, aggregator_members, chat_type, graph_chat, graph_chat_from_aggregator,
+    graph_member, is_team_thread, one_on_one_ids, thread_members,
 };
 use super::message::graph_message;
 use crate::error::{Error, Result};
@@ -73,10 +73,27 @@ impl<'a> NativeChats<'a> {
             .map(|member| member.user_id.clone())
             .collect();
         self.learn_profiles(&user_ids).await;
+        let personal = session::personal_account();
+        if personal {
+            learn_personal_contacts(self.session).await;
+            let unnamed: Vec<String> = conversations
+                .iter()
+                .zip(&rosters)
+                .filter(|(_, roster)| roster.iter().any(|member| unnamed(member)))
+                .filter_map(|(conversation, _)| conversation["id"].as_str().map(str::to_owned))
+                .collect();
+            stream::iter(unnamed)
+                .map(|chat_id| learn_sender_names(&listing, chat_id))
+                .buffer_unordered(THREADS_IN_FLIGHT)
+                .collect::<Vec<()>>()
+                .await;
+        }
         let items = conversations
             .into_iter()
             .zip(rosters)
-            .filter_map(|(conversation, roster)| graph_chat(conversation, self.named(roster, true)))
+            .filter_map(|(conversation, roster)| {
+                graph_chat(conversation, self.named(roster, !personal))
+            })
             .collect();
         Ok(ChatsPage {
             items,
@@ -280,10 +297,11 @@ impl<'a> NativeChats<'a> {
             .filter(|member| !drop_unknown || !matches!(known.get(&member.user_id), Some(None)))
             .map(|mut member| {
                 let profile = known.get(&member.user_id).cloned().flatten();
-                if member.name.is_none() {
+                if member.name.as_deref().and_then(usable_name).is_none() {
                     member.name = profile
                         .as_ref()
-                        .and_then(|profile| profile.display_name.clone());
+                        .and_then(|profile| profile.display_name.clone())
+                        .or(member.name.take());
                 }
                 graph_member(
                     &member,
@@ -293,6 +311,95 @@ impl<'a> NativeChats<'a> {
                 )
             })
             .collect()
+    }
+}
+
+const SENDER_NAME_PAGE: usize = 30;
+/// What Teams Free answers for a person it cannot name.
+const UNKNOWN_USER: &str = "Unknown User";
+static PERSONAL_CONTACTS_LEARNED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn usable_name(name: &str) -> Option<&str> {
+    let name = name.trim();
+    (!name.is_empty() && name != UNKNOWN_USER && !name.starts_with("live:")).then_some(name)
+}
+
+/// A roster member the directory gave no name.
+fn unnamed(member: &NativeMember) -> bool {
+    member.name.as_deref().and_then(usable_name).is_none()
+        && profile_name(&member.user_id)
+            .as_deref()
+            .and_then(usable_name)
+            .is_none()
+}
+
+/// Remembers `name` for `user_id` unless the directory already named them.
+fn remember_name(known: &mut HashMap<String, Option<UserProfile>>, user_id: &str, name: &str) {
+    let entry = known.entry(user_id.to_owned()).or_insert(None);
+    let named = entry
+        .as_ref()
+        .and_then(|profile| profile.display_name.as_deref())
+        .and_then(usable_name)
+        .is_some();
+    if named {
+        return;
+    }
+    match entry {
+        Some(profile) => profile.display_name = Some(name.to_owned()),
+        None => {
+            *entry = Some(UserProfile {
+                user_id: user_id.to_owned(),
+                display_name: Some(name.to_owned()),
+                email: None,
+                user_principal_name: None,
+                job_title: None,
+                department: None,
+                tenant_name: None,
+            })
+        }
+    }
+}
+
+/// Teams Free names contacts from two address books: its own (`contactsv2`) and the Skype one,
+/// which still holds people the directory answers "Unknown User" for. Loaded once per run.
+async fn learn_personal_contacts(session: &Session) {
+    use std::sync::atomic::Ordering;
+    if PERSONAL_CONTACTS_LEARNED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let names: Vec<(String, String)> = chatsvc::personal_contacts::personal_contact_names(session)
+        .await
+        .into_iter()
+        .filter_map(|(mri, name)| usable_name(&name).map(|name| (mri, name.to_owned())))
+        .collect();
+    let mut known = PROFILES.lock().unwrap();
+    for (mri, name) in names {
+        if let Some(user_id) = session::mri_user_id(&mri) {
+            remember_name(&mut known, user_id, &name);
+        }
+    }
+}
+
+/// Teams Free's directory does not know every contact (legacy Skype ids, people outside the
+/// contact list), while each message carries its sender's display name. The newest messages of the
+/// chat name its senders the way the Teams Free client does.
+async fn learn_sender_names(listing: &ChatListing, chat_id: String) {
+    let Ok(page) = listing.messages(&chat_id, None, SENDER_NAME_PAGE).await else {
+        return;
+    };
+    let mut known = PROFILES.lock().unwrap();
+    for message in &page.messages {
+        let (Some(from), Some(name)) = (
+            message["from"].as_str(),
+            message["imdisplayname"].as_str().and_then(usable_name),
+        ) else {
+            continue;
+        };
+        let Some(user_id) = from.rsplit('/').next().and_then(session::mri_user_id) else {
+            continue;
+        };
+        remember_name(&mut known, user_id, name);
     }
 }
 
@@ -341,9 +448,7 @@ fn remember_tenants(thread: &Value) {
     let mut tenants = TENANTS.lock().unwrap();
     for member in thread["members"].as_array().into_iter().flatten() {
         if let (Some(user_id), Some(tenant)) = (
-            member["id"]
-                .as_str()
-                .and_then(|id| id.strip_prefix(ORGID_PREFIX)),
+            member["id"].as_str().and_then(session::mri_user_id),
             member["tenantId"]
                 .as_str()
                 .filter(|tenant| !tenant.is_empty()),

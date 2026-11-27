@@ -13,7 +13,6 @@ pub use lookup::{MAX_PRESENCE_IDS, PresenceLookup, UserPresence};
 const BASE_URL: &str = "https://presence.teams.microsoft.com/v1";
 const PRESENCE_SCOPE: &str = "user_impersonation";
 const CLIENT_VERSION: &str = "1415/26091712213";
-const ORGID_PREFIX: &str = "8:orgid:";
 const PINNED_NOTE_SUFFIX: &str = "<pinnednote></pinnednote>";
 const NEVER_EXPIRES: &str = "9999-12-31T23:59:59.999Z";
 const NEVER_YEAR: i32 = 9999;
@@ -208,7 +207,7 @@ impl<T: CardTransport> PresenceService<T> {
 
     pub async fn status(&self, user_id: &str) -> Result<PresenceStatus> {
         let url = format!("{BASE_URL}/presence/getpresence/");
-        let mri = format!("{ORGID_PREFIX}{user_id}");
+        let mri = session::user_mri(user_id);
         let body = json!([{ "mri": mri }]);
         let answer = self
             .send(Request::with_body(Method::Post, &url, body), &url)

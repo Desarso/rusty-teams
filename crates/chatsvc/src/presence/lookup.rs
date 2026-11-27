@@ -11,7 +11,6 @@ const PRESENCE_SERVICE_SCOPE: &str = "user_impersonation";
 const PRESENCE_SUBSCRIBE_URL: &str =
     "https://presence.teams.microsoft.com/v1/pubsub/subscriptions/";
 const PRESENCE_CLIENT_VERSION: &str = "1415/26091712213";
-const ORGID_PREFIX: &str = "8:orgid:";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserPresence {
@@ -38,7 +37,7 @@ impl PresenceLookup {
         for chunk in user_ids.chunks(MAX_PRESENCE_IDS) {
             let body: Vec<Value> = chunk
                 .iter()
-                .map(|user_id| json!({"mri": format!("{ORGID_PREFIX}{user_id}")}))
+                .map(|user_id| json!({"mri": session::user_mri(user_id)}))
                 .collect();
             let answer = self
                 .session
@@ -93,7 +92,7 @@ fn subscribe_headers(endpoint_id: &str) -> Vec<(String, String)> {
 fn subscribe_body(trouter_uri: &str, user_ids: &[String], purge: bool) -> Value {
     let additions: Vec<Value> = user_ids
         .iter()
-        .map(|user_id| json!({"mri": format!("{ORGID_PREFIX}{user_id}"), "source": "ups"}))
+        .map(|user_id| json!({"mri": session::user_mri(user_id), "source": "ups"}))
         .collect();
     json!({
         "trouterUri": trouter_uri,
@@ -111,7 +110,7 @@ fn parse_service_presences(body: &Value) -> Vec<UserPresence> {
             let mri = entry.get("mri")?.as_str()?;
             let presence = entry.get("presence")?;
             Some(UserPresence {
-                user_id: mri.strip_prefix(ORGID_PREFIX).unwrap_or(mri).to_owned(),
+                user_id: session::mri_user_id(mri).unwrap_or(mri).to_owned(),
                 availability: presence.get("availability")?.as_str()?.to_owned(),
                 activity: if presence
                     .pointer("/calendarData/isOutOfOffice")

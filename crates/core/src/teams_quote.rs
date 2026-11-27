@@ -7,7 +7,6 @@ use crate::preview::preview_text;
 
 const REPLY_ITEMTYPE: &str = "http://schema.skype.com/Reply";
 const MENTION_ITEMTYPE: &str = "http://schema.skype.com/Mention";
-const ORGID_PREFIX: &str = "8:orgid:";
 const BOT_PREFIX: &str = "28:";
 const FORMAT_VARIANT: &str = "TEAMS";
 
@@ -117,7 +116,7 @@ fn user_mri(user_id: &str) -> String {
     if user_id.contains(':') {
         user_id.to_owned()
     } else {
-        format!("{ORGID_PREFIX}{user_id}")
+        session::user_mri(user_id)
     }
 }
 

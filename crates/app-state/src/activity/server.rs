@@ -4,7 +4,6 @@ use teams_core::{ActivityItem, ActivitySnapshot};
 use super::feed::{Actor, Entry, Feed, Kind};
 use crate::rows::reaction_glyph;
 
-const ORG_USER_PREFIX: &str = "8:orgid:";
 const CHANNEL_THREAD_TYPES: [&str; 2] = ["topic", "space"];
 const APP_TEMPLATES: [(&str, &str); 4] = [
     ("recapIsReady", "Meeting recap is ready"),
@@ -51,7 +50,7 @@ fn entry_of(item: &ActivityItem) -> Entry {
             user_id: item
                 .source_user_id
                 .as_deref()
-                .and_then(|user_id| user_id.strip_prefix(ORG_USER_PREFIX))
+                .and_then(session::mri_user_id)
                 .map(str::to_owned),
             name: item.source_user_name.clone(),
         }],

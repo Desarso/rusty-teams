@@ -56,6 +56,34 @@ pub fn personal_account() -> bool {
     PERSONAL.load(Ordering::SeqCst)
 }
 
+const ORGID_PREFIX: &str = "8:orgid:";
+const PERSON_PREFIX: &str = "8:";
+
+/// The user id of a person MRI. Work: `8:orgid:<id>` gives `<id>`. Teams Free ids come in several shapes
+/// (`8:live:.cid.<hex>`, `8:live:<name>`, legacy `8:<skype name>`), so everything after `8:` is the id there.
+pub fn mri_user_id(mri: &str) -> Option<&str> {
+    if let Some(id) = mri.strip_prefix(ORGID_PREFIX) {
+        return Some(id);
+    }
+    if personal_account() {
+        return mri.strip_prefix(PERSON_PREFIX).filter(|id| !id.is_empty());
+    }
+    None
+}
+
+/// The MRI of a user id, the inverse of [`mri_user_id`].
+pub fn user_mri(user_id: &str) -> String {
+    if personal_account() {
+        if user_id.starts_with(PERSON_PREFIX) {
+            user_id.to_owned()
+        } else {
+            format!("{PERSON_PREFIX}{user_id}")
+        }
+    } else {
+        format!("{ORGID_PREFIX}{user_id}")
+    }
+}
+
 pub(crate) fn auth_scope() -> Scope {
     Scope::new(
         "https://auth.fl.teams.microsoft.com",
@@ -86,6 +114,12 @@ pub(crate) fn route(url: &str) -> Option<(String, Credential)> {
     if let Some(rest) = url.strip_prefix("https://msgapi.teams.live.com/v1/") {
         return Some((format!("{CHATSVC}{rest}"), Credential::Skype));
     }
+    if url.starts_with("https://contacts.skype.com/contacts/") {
+        return Some((url.to_owned(), Credential::SkypeHeader));
+    }
+    if url.starts_with("https://edge.skype.com/registrar/") {
+        return Some((url.to_owned(), Credential::SkypeHeader));
+    }
     if let Some(path) = url.strip_prefix(PERSONAL_ORIGIN) {
         return personal_path(path).map(|credential| (url.to_owned(), credential));
     }
@@ -95,6 +129,12 @@ pub(crate) fn route(url: &str) -> Option<(String, Credential)> {
     let path = WORK_ORIGINS
         .iter()
         .find_map(|origin| url.strip_prefix(origin))?;
+    if let Some(rest) = path.strip_prefix("/registrar/") {
+        return Some((
+            format!("https://edge.skype.com/registrar/{rest}"),
+            Credential::SkypeHeader,
+        ));
+    }
     let rest = path.strip_prefix("/api/")?;
     let (service, rest) = rest.split_once('/')?;
     let (_region, rest) = rest.split_once('/')?;
@@ -148,13 +188,12 @@ pub(crate) fn graph_me_route(url: &str) -> Option<String> {
         .then(|| format!("{PERSONAL_ORIGIN}/api/mt/beta/users/me/?skypeTeamsInfo=true"))
 }
 
-/// The Graph user for a middle tier `users/me` answer. The id is what follows the last `:` of the MRI,
-/// the same id the app derives from chat service senders.
+/// The Graph user for a middle tier `users/me` answer. The id is the MRI without `8:`, as [`mri_user_id`] gives it.
 pub(crate) fn graph_me_body(answer: &serde_json::Value) -> serde_json::Value {
     let profile = answer.get("value").unwrap_or(answer);
     let text = |key: &str| profile.get(key).and_then(serde_json::Value::as_str);
     let mri = text("mri").unwrap_or_default();
-    let id = mri.rsplit(':').next().unwrap_or(mri);
+    let id = mri.strip_prefix(PERSON_PREFIX).unwrap_or(mri);
     let mail = text("email");
     serde_json::json!({
         "id": id,
@@ -306,6 +345,17 @@ mod tests {
     }
 
     #[test]
+    fn registrar_moves_to_the_consumer_edge() {
+        assert_eq!(
+            route("https://teams.cloud.microsoft/registrar/prod/V2/registrations/ep-1"),
+            Some((
+                "https://edge.skype.com/registrar/prod/V2/registrations/ep-1".into(),
+                Credential::SkypeHeader
+            ))
+        );
+    }
+
+    #[test]
     fn services_teams_free_lacks_have_no_route() {
         assert_eq!(route("https://graph.microsoft.com/v1.0/me"), None);
         assert_eq!(route("https://teams.cloud.microsoft/robots.txt"), None);
@@ -324,7 +374,7 @@ mod tests {
         );
         let body = graph_me_body(&serde_json::json!({"value": {
             "mri": "8:live:.cid.48cd", "displayName": "Ann", "email": "ann@example.com"}}));
-        assert_eq!(body["id"], ".cid.48cd");
+        assert_eq!(body["id"], "live:.cid.48cd");
         assert_eq!(body["userPrincipalName"], "ann@example.com");
     }
 

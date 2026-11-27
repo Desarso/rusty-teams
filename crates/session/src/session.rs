@@ -311,6 +311,14 @@ impl Session {
         Ok(results.into_iter().flatten().collect())
     }
 
+    /// The Teams Free Skype token, e.g. for the consumer Trouter. Errors outside personal mode.
+    pub async fn personal_skype_token(&self, force_refresh: bool) -> Result<String> {
+        if !personal::personal_account() {
+            return Err(Error::Cdp("not a personal account session".into()));
+        }
+        Ok(self.personal_credentials(force_refresh).await?.skype)
+    }
+
     async fn personal_credentials(&self, force: bool) -> Result<PersonalCredentials> {
         let mut cache = self.personal.lock().await;
         if force {

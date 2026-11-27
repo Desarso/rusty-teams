@@ -16,7 +16,8 @@ pub use events::{TabChannel, TabCommand, TabControl, TabEvent, TabEvents};
 pub use native::ensure_crypto_provider;
 pub use page_script::token_acquirer_script;
 pub use personal::{
-    PERSONAL_ORIGIN, PERSONAL_PARK_URL, PERSONAL_START_URL, personal_account, set_personal_account,
+    PERSONAL_ORIGIN, PERSONAL_PARK_URL, PERSONAL_START_URL, mri_user_id, personal_account,
+    set_personal_account, user_mri,
 };
 pub use request::{
     ApiResponse, AugloopExchange, AugloopStage, BodyToken, Method, Request, SignalrExchange,

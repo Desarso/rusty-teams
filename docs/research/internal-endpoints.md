@@ -181,6 +181,25 @@ Teams on the web links (opened in a window, not requested by us): `crates/app-st
 | `127.0.0.1:9222/json/*`, `ws://127.0.0.1:9222/devtools/page/{id}` | GET, PUT, WS | `crates/browser/src/http.rs`, `crates/browser/src/browser.rs`, `crates/session/src/session.rs` | drive headless Chrome |
 | `127.0.0.1:{port}/mcp`, `/healthz` | HTTP | `crates/mcp/src/server.rs`, `crates/mcp/src/install/wsl.rs`, `crates/app-state/src/agent_api/mod.rs` | MCP server for agents |
 
+## Teams Free / personal accounts (`teams.live.com`)
+
+Personal mode (`TEAMS_PERSONAL=1` or a `personal-account` file in the app data folder) opens `https://teams.live.com/v2/`. `crates/session/src/personal.rs` rewrites the work URLs above per request; the service modules keep their work URLs.
+
+| Work URL | Teams Free URL | Credential |
+|---|---|---|
+| `teams.cloud.microsoft/api/chatsvc/{region}/v1/...` | `teams.live.com/api/chatsvc/consumer/v1/...` | `authentication: skypetoken=...`, `ms-ic3-product: tfl` |
+| `teams.cloud.microsoft/api/mt/{region}/...`, `/api/nss/{region}/...` | `teams.live.com/api/mt/...`, `/api/nss/...` | bearer `https://mtsvc.fl.teams.microsoft.com/teams.mt.readwrite` + `x-skypetoken` |
+| `teams.cloud.microsoft/api/csa/{region}/api/...` | `teams.live.com/api/csa/api/...` | `x-skypetoken` |
+| `teams.cloud.microsoft/registrar/...` | `edge.skype.com/registrar/...` | `x-skypetoken` |
+| Graph `/me` | `teams.live.com/api/mt/beta/users/me/` (mapped to the Graph shape) | bearer |
+| other Graph, Outlook, presence.teams.microsoft.com | none: answers 404 locally | |
+
+- Skype token: `POST teams.live.com/api/auth/v2.0/authz/consumer` with bearer `https://auth.fl.teams.microsoft.com/teams.auth.readwrite`, headers `ms-teams-authz-type: TokenRefresh`, `x-ms-client-type: web`, `x-ms-client-version`. The answer's `regionGtms` lists every Teams Free service host.
+- MSAL tokens are opaque MSA tickets (not JWTs), client `4b3e8f46-56d3-427f-b1e2-d239b2ea6bca`, tenant `9188040d-6c67-4c5b-b112-36a304b66dad`; the refresh grant works against `login.microsoftonline.com/{tenant}`.
+- Trouter: `go.trouter.skype.com`, `user.authenticate` with `X-Skypetoken`; registration template `TeamsCDLWebWorker_2.7`, `productContext: "TFL"`.
+- Ids: person MRIs are `8:live:.cid.{hex}`, `8:live:{name}` or legacy `8:{skype name}`; the user id is the MRI without `8:` (`session::mri_user_id`, `session::user_mri`).
+- Names: `teams.live.com/api/mt/beta/contactsv2` and `contacts.skype.com/contacts/v2/users/{skype id}` (`crates/chatsvc/src/personal_contacts.rs`), then message `imdisplayname`.
+
 ## Graph calls made from service crates (for completeness)
 
 `crates/chatsvc/src/calendar/reminders.rs` (`/me/reminderView`, snooze, dismiss), `crates/chatsvc/src/calendar/schedule.rs` (`/me/events`, RSVP, iCalUId lookup), `crates/chatsvc/src/recap.rs` and `crates/chatsvc/src/transcripts.rs` (`/chats/{id}/messages`, `/chats/{id}`, `/me/onlineMeetings`, attendance reports), `crates/calling/src/signaling.rs` (`/me`). These are Graph already.
