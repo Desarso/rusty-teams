@@ -251,12 +251,16 @@ fn account_items(popup: PopupMenu, cx: &mut Context<PopupMenu>) -> PopupMenu {
         .item(
             PopupMenuItem::new(tr("status_menu.add_personal_account"))
                 .icon(menu_icon(IconName::Plus))
-                .on_click(|_, window, cx| crate::accounts::add_and_open(true, window, cx)),
+                .on_click(|_, window, cx| {
+                    crate::accounts::add_and_open(true, crate::SINGLE_INSTANCE_NAME, window, cx)
+                }),
         )
         .item(
             PopupMenuItem::new(tr("status_menu.add_work_account"))
                 .icon(menu_icon(IconName::Plus))
-                .on_click(|_, window, cx| crate::accounts::add_and_open(false, window, cx)),
+                .on_click(|_, window, cx| {
+                    crate::accounts::add_and_open(false, crate::SINGLE_INSTANCE_NAME, window, cx)
+                }),
         )
         .when(!crate::accounts::is_default(), |popup| {
             popup.item(

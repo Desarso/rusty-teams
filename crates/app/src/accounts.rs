@@ -21,8 +21,17 @@ pub const DEFAULT_ID: &str = "default";
 pub const ACCOUNT_FLAG: &str = "--account";
 pub const BACKGROUND_FLAG: &str = "--background";
 pub const FRAME_FLAG: &str = "--frame";
-/// Sent to another copy's single-instance socket: show the window at the frame that follows.
+/// Sent to another copy's single-instance socket: show the window at the frame that follows, then
+/// tell the sender (named after `|`) to hide.
 pub const SHOW_COMMAND_PREFIX: &str = "account-show:";
+/// The answer to a show: the new window is up, so the sender's window can go.
+pub const HIDE_COMMAND: &str = "account-hide";
+/// A copy started for a switch tells this copy to hide once its window is up.
+pub const HAND_BACK_FLAG: &str = "--hand-back";
+/// Tiling window managers (AeroSpace, yabai) place a new window on the focused workspace. Hiding the
+/// old window first would move the focus elsewhere before the new one appears, so the old window
+/// stays until the new one has been on screen this long.
+const HAND_BACK_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 const REGISTRY_FILE: &str = "accounts.json";
 const ACCOUNTS_FOLDER: &str = "accounts";
 const STATUS_FILE: &str = "account-status.json";
@@ -116,6 +125,8 @@ impl Frame {
 }
 
 static CURRENT: OnceLock<String> = OnceLock::new();
+static HAND_BACK: Mutex<Option<String>> = Mutex::new(None);
+static REMOVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PENDING_FRAME: Mutex<Option<Frame>> = Mutex::new(None);
 static LAST_STATUS: Mutex<Option<Status>> = Mutex::new(None);
 
@@ -234,14 +245,9 @@ pub fn remove_current(base_instance_name: &str, window: &Window, cx: &mut App) {
         return;
     }
     remove(&id);
-    let frame = Frame::of(window);
-    if !single_instance::send(
-        base_instance_name,
-        &format!("{SHOW_COMMAND_PREFIX}{}", frame.encode()),
-    ) {
-        spawn(DEFAULT_ID, Some(frame), false);
-    }
-    cx.quit();
+    REMOVING.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = cx;
+    show_other(DEFAULT_ID, base_instance_name, Frame::of(window));
 }
 
 /// Makes this process run `id` (the first account when `None`): its data folder, browser and
@@ -342,6 +348,40 @@ pub fn take_start_hidden() -> bool {
     START_HIDDEN.swap(false, std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Reads a show command's payload: the frame and the copy to answer.
+pub fn parse_show(payload: &str) -> (Option<Frame>, Option<String>) {
+    let (frame, sender) = payload.split_once('|').unwrap_or((payload, ""));
+    let sender = Some(sender.trim()).filter(|name| !name.is_empty());
+    (Frame::decode(frame), sender.map(str::to_owned))
+}
+
+/// Remembers which copy to answer once this window is up.
+pub fn set_hand_back(sender: String) {
+    *HAND_BACK.lock().unwrap() = Some(sender);
+}
+
+/// The window is up: after a moment for the window manager to place it, tell the copy that asked
+/// for the switch to hide its window.
+pub fn finish_hand_back() {
+    let Some(sender) = HAND_BACK.lock().unwrap().take() else {
+        return;
+    };
+    std::thread::spawn(move || {
+        std::thread::sleep(HAND_BACK_DELAY);
+        single_instance::send(&sender, HIDE_COMMAND);
+    });
+}
+
+/// The other copy's window is up: hide this one, or quit when this account was just removed.
+pub fn hide_for_switch(cx: &mut App) {
+    if REMOVING.load(std::sync::atomic::Ordering::SeqCst) {
+        cx.quit();
+        return;
+    }
+    crate::main_window::hide(cx);
+    dock_icon(false);
+}
+
 /// The frame the next main window opens at, when another copy handed one over.
 pub fn take_pending_frame() -> Option<Frame> {
     PENDING_FRAME.lock().unwrap().take()
@@ -351,7 +391,7 @@ pub fn set_pending_frame(frame: Frame) {
     *PENDING_FRAME.lock().unwrap() = Some(frame);
 }
 
-fn spawn(id: &str, frame: Option<Frame>, background: bool) {
+fn spawn(id: &str, frame: Option<Frame>, background: bool, hand_back: Option<&str>) {
     let Ok(executable) = std::env::current_exe() else {
         return;
     };
@@ -365,31 +405,37 @@ fn spawn(id: &str, frame: Option<Frame>, background: bool) {
     if background {
         command.arg(BACKGROUND_FLAG);
     }
+    if let Some(sender) = hand_back {
+        command.arg(HAND_BACK_FLAG).arg(sender);
+    }
     if let Err(error) = command.spawn() {
         app_base::diagnostics::record(format!("accounts: starting {id} failed: {error}"));
     }
 }
 
-/// Shows account `id` where this window is and hides this one.
-pub fn switch_to(id: &str, base_instance_name: &str, window: &Window, cx: &mut App) {
+/// Shows account `id` where this window is. This window hides when the other one is up
+/// ([`HIDE_COMMAND`]), so a tiling window manager keeps both on the same workspace.
+pub fn switch_to(id: &str, base_instance_name: &str, window: &Window, _cx: &mut App) {
     if id == current_id() {
         return;
     }
-    let frame = Frame::of(window);
+    show_other(id, base_instance_name, Frame::of(window));
+}
+
+fn show_other(id: &str, base_instance_name: &str, frame: Frame) {
+    let me = instance_name(base_instance_name, current_id());
     let name = instance_name(base_instance_name, id);
-    if !single_instance::send(&name, &format!("{SHOW_COMMAND_PREFIX}{}", frame.encode())) {
-        spawn(id, Some(frame), false);
+    let command = format!("{SHOW_COMMAND_PREFIX}{}|{me}", frame.encode());
+    if !single_instance::send(&name, &command) {
+        spawn(id, Some(frame), false, Some(&me));
     }
-    crate::main_window::hide(cx);
-    dock_icon(false);
 }
 
 /// Adds an account and opens it in place of this window; it starts with its sign-in.
-pub fn add_and_open(personal: bool, window: &Window, cx: &mut App) {
+pub fn add_and_open(personal: bool, base_instance_name: &str, window: &Window, _cx: &mut App) {
     let account = add(personal);
-    spawn(&account.id, Some(Frame::of(window)), false);
-    crate::main_window::hide(cx);
-    dock_icon(false);
+    let me = instance_name(base_instance_name, current_id());
+    spawn(&account.id, Some(Frame::of(window)), false, Some(&me));
 }
 
 /// The first account starts the others without a window, so all of them stay connected.
@@ -400,7 +446,7 @@ pub fn start_background_accounts(base_instance_name: &str) {
     delete_removed_folders();
     for account in extra_accounts() {
         if !single_instance::is_running(&instance_name(base_instance_name, &account.id)) {
-            spawn(&account.id, None, true);
+            spawn(&account.id, None, true, None);
         }
     }
 }

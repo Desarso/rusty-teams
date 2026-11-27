@@ -1267,11 +1267,19 @@ impl NotificationCenter {
         // Commands first: an account switch hands over the frame the raised window opens at.
         let activated = single_instance::take_activation();
         for command in single_instance::take_commands() {
-            if let Some(frame) = command.strip_prefix(crate::accounts::SHOW_COMMAND_PREFIX) {
-                if let Some(frame) = crate::accounts::Frame::decode(frame) {
+            if let Some(payload) = command.strip_prefix(crate::accounts::SHOW_COMMAND_PREFIX) {
+                let (frame, sender) = crate::accounts::parse_show(payload);
+                if let Some(frame) = frame {
                     crate::accounts::set_pending_frame(frame);
                 }
+                if let Some(sender) = sender {
+                    crate::accounts::set_hand_back(sender);
+                }
                 crate::accounts::dock_icon(true);
+                continue;
+            }
+            if command == crate::accounts::HIDE_COMMAND {
+                crate::accounts::hide_for_switch(cx);
                 continue;
             }
             self.app
@@ -1280,6 +1288,8 @@ impl NotificationCenter {
         if activated {
             crate::accounts::dock_icon(true);
             self.raise_main_window(cx);
+            // `show` opens the window in a deferred step; answer the switch after it.
+            cx.defer(|_| crate::accounts::finish_hand_back());
         }
     }
 

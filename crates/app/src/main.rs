@@ -121,6 +121,11 @@ fn parse_arguments() -> Arguments {
                 let _ = input.next();
             }
             accounts::BACKGROUND_FLAG => arguments.background = true,
+            accounts::HAND_BACK_FLAG => {
+                if let Some(sender) = input.next() {
+                    accounts::set_hand_back(sender);
+                }
+            }
             accounts::FRAME_FLAG => {
                 if let Some(frame) = input.next().as_deref().and_then(accounts::Frame::decode) {
                     accounts::set_pending_frame(frame);
@@ -446,6 +451,9 @@ fn main() {
             }
             if background {
                 main_window::hide(cx);
+            } else {
+                // Started for a switch: the copy that asked hides once this window is up.
+                accounts::finish_hand_back();
             }
             if !arguments.demo {
                 accounts::start_background_accounts(SINGLE_INSTANCE_NAME);
