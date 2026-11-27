@@ -186,6 +186,18 @@ fn open_store(path: &std::path::Path) -> Store {
     Store::open(path).expect("cache database")
 }
 
+/// Teams Free mode: `TEAMS_PERSONAL=1`, or a `personal-account` file in the app data folder
+/// (a Finder launch on macOS sees no shell variables). `TEAMS_PERSONAL=0` turns it off.
+fn personal_account_requested() -> bool {
+    match std::env::var("TEAMS_PERSONAL").ok().as_deref() {
+        Some("1" | "true" | "yes") => true,
+        Some("0" | "false" | "no") => false,
+        _ => data_path(PERSONAL_ACCOUNT_FILE).exists(),
+    }
+}
+
+const PERSONAL_ACCOUNT_FILE: &str = "personal-account";
+
 fn main() {
     session::ensure_crypto_provider();
     app_base::version::set_build_version(VERSION_MARKER.trim_start_matches("teams-build:"));
@@ -204,6 +216,11 @@ fn main() {
             .unwrap_or_else(|| data_path(diagnostics::DIAGNOSTICS_FILE)),
     );
     let _ = diagnostics::enable_from_override();
+    let personal = personal_account_requested();
+    session::set_personal_account(personal);
+    if personal {
+        diagnostics::record("account: personal (Teams Free at teams.live.com)");
+    }
     store::report_slow_locks_to(|message| diagnostics::record(message));
     #[cfg(target_os = "linux")]
     app_base::linux_fonts::hide_system_color_emoji();

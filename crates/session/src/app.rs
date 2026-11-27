@@ -1,5 +1,7 @@
 use serde::Deserialize;
 
+use crate::personal::{PERSONAL_PARK_URL, PERSONAL_START_URL, personal_account};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum App {
     Teams,
@@ -9,6 +11,9 @@ impl App {
     pub const ALL: [App; 1] = [App::Teams];
 
     pub fn origins(self) -> &'static [&'static str] {
+        if personal_account() {
+            return &["https://teams.live.com"];
+        }
         match self {
             App::Teams => &[
                 "https://teams.cloud.microsoft",
@@ -18,6 +23,9 @@ impl App {
     }
 
     pub fn start_url(self) -> &'static str {
+        if personal_account() {
+            return PERSONAL_START_URL;
+        }
         match self {
             App::Teams => "https://teams.cloud.microsoft/",
         }
@@ -25,6 +33,9 @@ impl App {
 
     /// A static page on the app origin: keeps the MSAL cache reachable without running the app.
     pub fn park_url(self) -> &'static str {
+        if personal_account() {
+            return PERSONAL_PARK_URL;
+        }
         match self {
             App::Teams => "https://teams.cloud.microsoft/robots.txt",
         }

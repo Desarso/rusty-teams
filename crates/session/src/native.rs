@@ -228,7 +228,7 @@ impl NativeHttp {
     }
 }
 
-const TEAMS_BEARER_PATHS: [&str; 2] = ["/api/", "/registrar/"];
+const TEAMS_BEARER_PATHS: [&str; 3] = ["/api/", "/registrar/", "/ups/"];
 
 /// Both rustls providers end up compiled in through dependencies, and then rustls refuses to pick one on its own.
 pub fn ensure_crypto_provider() {

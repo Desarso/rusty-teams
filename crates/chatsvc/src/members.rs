@@ -36,6 +36,8 @@ impl HistoryShare {
 pub fn user_mri(user_id: &str) -> String {
     if user_id.contains(':') {
         user_id.to_owned()
+    } else if session::personal_account() {
+        format!("8:live:{user_id}")
     } else {
         format!("{ORGID_PREFIX}{user_id}")
     }

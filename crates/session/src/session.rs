@@ -11,6 +11,7 @@ use crate::app::App;
 use crate::error::{Error, Result};
 use crate::events::TabControl;
 use crate::native::NativeHttp;
+use crate::personal::{self, CredentialCache, PersonalCredentials};
 use crate::request::{ApiResponse, Method, Outcome, Request, WireRequest, WireResult};
 use crate::scope::Scope;
 use crate::transport::{CdpTransport, Transport};
@@ -77,6 +78,7 @@ pub struct Session {
     force_refresh: Arc<AtomicBool>,
     native: Option<Arc<NativeHttp>>,
     tenant: Option<Arc<str>>,
+    personal: Arc<Mutex<CredentialCache>>,
 }
 
 impl Session {
@@ -96,6 +98,7 @@ impl Session {
         Ok(Session {
             native: native_http(&config),
             tenant: None,
+            personal: Arc::new(Mutex::new(CredentialCache::default())),
             transport,
             config,
             tabs: Arc::new(
@@ -149,6 +152,9 @@ impl Session {
     }
 
     pub async fn batch(&self, requests: &[Request], scope: &Scope) -> Result<Vec<ApiResponse>> {
+        if personal::personal_account() {
+            return self.batch_personal(requests).await;
+        }
         let mut results: Vec<Option<ApiResponse>> = vec![None; requests.len()];
         let mut pending: Vec<usize> = (0..requests.len()).collect();
         let mut forced_here = false;
@@ -203,6 +209,160 @@ impl Session {
             pending = retry;
         }
         Ok(results.into_iter().flatten().collect())
+    }
+
+    /// Teams Free: each request goes to its `teams.live.com` address with the consumer credentials attached.
+    /// Services Teams Free lacks (Graph, Outlook, ...) answer 404 without leaving the machine.
+    async fn batch_personal(&self, requests: &[Request]) -> Result<Vec<ApiResponse>> {
+        for attempt in 0..2 {
+            let credentials = self.personal_credentials(attempt > 0).await?;
+            let mut results: Vec<Option<ApiResponse>> = vec![None; requests.len()];
+            let mut routed = Vec::new();
+            let mut positions = Vec::new();
+            let mut graph_me = Vec::new();
+            for (index, request) in requests.iter().enumerate() {
+                if let Some(url) = personal::graph_me_route(&request.url) {
+                    let profile = Request::get(url);
+                    routed.push(personal::rewrite(
+                        &profile,
+                        profile.url.clone(),
+                        personal::Credential::Bearer,
+                        &credentials,
+                    ));
+                    positions.push(index);
+                    graph_me.push(index);
+                    continue;
+                }
+                let page_only = request.signalr.is_some()
+                    || request.augloop.is_some()
+                    || !request.body_tokens.is_empty();
+                if request.anonymous && !page_only {
+                    routed.push(request.clone());
+                    positions.push(index);
+                    continue;
+                }
+                match personal::route(&request.url).filter(|_| !page_only) {
+                    Some((url, credential)) => {
+                        routed.push(personal::rewrite(request, url, credential, &credentials));
+                        positions.push(index);
+                    }
+                    None => results[index] = Some(personal_unavailable(&request.url)),
+                }
+            }
+            let answers = self.send_personal(&routed).await?;
+            let unauthorized = answers.iter().any(|answer| answer.status == 401);
+            for (index, mut answer) in positions.into_iter().zip(answers) {
+                if graph_me.contains(&index) && answer.status < 300 {
+                    answer.body = personal::graph_me_body(&answer.body);
+                }
+                results[index] = Some(answer);
+            }
+            if unauthorized && attempt == 0 {
+                continue;
+            }
+            return Ok(results.into_iter().flatten().collect());
+        }
+        unreachable!("the second attempt returns")
+    }
+
+    async fn send_personal(&self, requests: &[Request]) -> Result<Vec<ApiResponse>> {
+        if requests.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut results: Vec<Option<ApiResponse>> = vec![None; requests.len()];
+        let mut pending: Vec<usize> = (0..requests.len()).collect();
+        for attempt in 0..=self.config.max_throttle_retries {
+            let batch: Vec<&Request> = pending.iter().map(|&index| &requests[index]).collect();
+            let answers = match &self.native {
+                Some(native) => native.run(self, &batch, &personal::mt_scope(), false).await,
+                None => None,
+            };
+            let answers = match answers {
+                Some(answers) => answers,
+                None => self
+                    .run_in_any_tab(&batch, &personal::mt_scope(), &mut TokenSearch::default())
+                    .await?
+                    .ok_or(Error::NoAppTab)?,
+            };
+            let mut retry = Vec::new();
+            for (&index, answer) in pending.iter().zip(answers) {
+                if answer.status == 429 {
+                    retry.push(index);
+                }
+                results[index] = Some(answer);
+            }
+            if retry.is_empty() || attempt == self.config.max_throttle_retries {
+                break;
+            }
+            let wait = retry
+                .iter()
+                .filter_map(|&index| results[index].as_ref())
+                .map(|answer| {
+                    retry_wait(
+                        answer.retry_after.as_deref(),
+                        self.config.default_retry_wait,
+                    )
+                })
+                .max()
+                .unwrap_or_default();
+            sleep(wait.min(self.config.max_retry_wait)).await;
+            pending = retry;
+        }
+        Ok(results.into_iter().flatten().collect())
+    }
+
+    async fn personal_credentials(&self, force: bool) -> Result<PersonalCredentials> {
+        let mut cache = self.personal.lock().await;
+        if force {
+            cache.clear();
+        }
+        let bearer = match cache.bearer() {
+            Some(token) => token,
+            None => {
+                let answer = self
+                    .run_with_token(
+                        App::Teams,
+                        &personal::mt_scope(),
+                        "return token;",
+                        &json!({}),
+                        force,
+                    )
+                    .await?;
+                let token = answer
+                    .as_str()
+                    .ok_or_else(|| Error::Cdp("Teams Free answered no middle tier token".into()))?
+                    .to_owned();
+                cache.store_bearer(token.clone());
+                token
+            }
+        };
+        let skype = match cache.skype() {
+            Some(token) => token,
+            None => {
+                let answer = self
+                    .run_with_token(
+                        App::Teams,
+                        &personal::auth_scope(),
+                        personal::AUTHZ_BODY,
+                        &json!({"clientVersion": personal::client_version()}),
+                        force,
+                    )
+                    .await?;
+                let Some(token) = answer.get("skypetoken").and_then(Value::as_str) else {
+                    return Err(Error::LoginRequired(format!(
+                        "Teams Free issued no Skype token (HTTP {})",
+                        answer.get("status").unwrap_or(&Value::Null)
+                    )));
+                };
+                let expires_in = answer
+                    .get("expiresIn")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(3600);
+                cache.store_skype(token.to_owned(), Duration::from_secs(expires_in));
+                token.to_owned()
+            }
+        };
+        Ok(PersonalCredentials { skype, bearer })
     }
 
     /// Keeps the app tab where it is until the guard drops, e.g. for the length of a call.
@@ -377,6 +537,17 @@ pub struct TabHold {
 impl Drop for TabHold {
     fn drop(&mut self) {
         self.transport.hold(self.app, false);
+    }
+}
+
+fn personal_unavailable(url: &str) -> ApiResponse {
+    let without_query = url.split('?').next().unwrap_or(url);
+    ApiResponse {
+        status: 404,
+        body: Value::String(format!(
+            "not available for a personal account: {without_query}"
+        )),
+        retry_after: None,
     }
 }
 

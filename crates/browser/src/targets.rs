@@ -19,6 +19,9 @@ pub const APPS: [App; 1] = [App::Teams];
 
 impl App {
     pub fn start_url(self) -> &'static str {
+        if session::personal_account() {
+            return session::PERSONAL_START_URL;
+        }
         match self {
             App::Teams => "https://teams.cloud.microsoft/",
         }
@@ -31,6 +34,9 @@ impl App {
     }
 
     fn hosts(self) -> &'static [&'static str] {
+        if session::personal_account() {
+            return &["teams.live.com"];
+        }
         match self {
             App::Teams => &["teams.cloud.microsoft", "teams.microsoft.com"],
         }
