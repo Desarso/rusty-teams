@@ -362,7 +362,8 @@ impl Browser {
         self.stop_locked(false).await
     }
 
-    pub(crate) fn is_wanted(&self) -> bool {
+    /// False once [`Browser::stop`] ran: the watchdog leaves a stopped browser stopped.
+    pub fn is_wanted(&self) -> bool {
         self.inner.wanted.load(Ordering::SeqCst)
     }
 

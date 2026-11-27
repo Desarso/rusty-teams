@@ -13,6 +13,7 @@ use crate::events::TabControl;
 use crate::native::NativeHttp;
 use crate::personal::{self, CredentialCache, PersonalCredentials};
 use crate::request::{ApiResponse, Method, Outcome, Request, WireRequest, WireResult};
+use crate::scope::Scope as TokenScope;
 use crate::scope::Scope;
 use crate::transport::{CdpTransport, Transport};
 
@@ -98,7 +99,7 @@ impl Session {
         Ok(Session {
             native: native_http(&config),
             tenant: None,
-            personal: Arc::new(Mutex::new(CredentialCache::default())),
+            personal: personal::CREDENTIALS.clone(),
             transport,
             config,
             tabs: Arc::new(
@@ -319,6 +320,28 @@ impl Session {
         Ok(self.personal_credentials(force_refresh).await?.skype)
     }
 
+    /// A token call in the Teams Free tab. The app stops the browser while idle, so a connection kept from
+    /// before can be dead: drop it and try once more, which starts the browser again.
+    async fn personal_page_call(
+        &self,
+        scope: &TokenScope,
+        body: &str,
+        args: &Value,
+        force_refresh: bool,
+    ) -> Result<Value> {
+        match self
+            .run_with_token(App::Teams, scope, body, args, force_refresh)
+            .await
+        {
+            Err(Error::Cdp(_) | Error::NoAppTab | Error::NoBrowser { .. }) => {
+                self.drop_connection(App::Teams).await;
+                self.run_with_token(App::Teams, scope, body, args, force_refresh)
+                    .await
+            }
+            outcome => outcome,
+        }
+    }
+
     async fn personal_credentials(&self, force: bool) -> Result<PersonalCredentials> {
         let mut cache = self.personal.lock().await;
         if force {
@@ -327,29 +350,40 @@ impl Session {
         let bearer = match cache.bearer() {
             Some(token) => token,
             None => {
-                let answer = self
-                    .run_with_token(
-                        App::Teams,
-                        &personal::mt_scope(),
-                        "return token;",
-                        &json!({}),
-                        force,
-                    )
-                    .await?;
-                let token = answer
-                    .as_str()
-                    .ok_or_else(|| Error::Cdp("Teams Free answered no middle tier token".into()))?
-                    .to_owned();
-                cache.store_bearer(token.clone());
-                token
+                let mut fresh = force;
+                loop {
+                    let answer = self
+                        .personal_page_call(
+                            &personal::mt_scope(),
+                            personal::BEARER_BODY,
+                            &json!({}),
+                            fresh,
+                        )
+                        .await?;
+                    let token = answer
+                        .get("token")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            Error::Cdp("Teams Free answered no middle tier token".into())
+                        })?
+                        .to_owned();
+                    let left =
+                        personal::lifetime_left(answer.get("expiresOn").and_then(Value::as_u64));
+                    // An almost spent cache entry would bring the browser back within minutes: refresh it once.
+                    if !fresh && left.is_some_and(|left| left < personal::BEARER_MIN_LIFETIME) {
+                        fresh = true;
+                        continue;
+                    }
+                    cache.store_bearer(token.clone(), left);
+                    break token;
+                }
             }
         };
         let skype = match cache.skype() {
             Some(token) => token,
             None => {
                 let answer = self
-                    .run_with_token(
-                        App::Teams,
+                    .personal_page_call(
                         &personal::auth_scope(),
                         personal::AUTHZ_BODY,
                         &json!({"clientVersion": personal::client_version()}),

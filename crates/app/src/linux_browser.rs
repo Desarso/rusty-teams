@@ -12,6 +12,9 @@ use crate::linux_park::{self, ParkClock};
 const STARTUP_WAIT: Duration = Duration::from_secs(20);
 const RELAUNCH_WAIT: Duration = Duration::from_secs(5);
 const POLL_STEP: Duration = Duration::from_millis(100);
+/// How long a browser started for tokens may take to load the Teams Free tab and its sign-in cache.
+const TOKEN_START_WAIT: Duration = Duration::from_secs(45);
+const TOKEN_START_POLL: Duration = Duration::from_millis(500);
 const CHECK_WAIT: Duration = Duration::from_millis(250);
 const HIDE_POLL: Duration = Duration::from_millis(500);
 const HIDE_STABLE_CHECKS: u32 = 4;
@@ -306,7 +309,9 @@ pub fn start(endpoint: &str) -> Arc<dyn session::Transport> {
     let park = ParkClock::new();
     // Parking checks the MSAL cache over CDP, so it runs with a Chromium browser only.
     // macOS keeps the clock but never parks: nobody has run it there yet.
-    if cfg!(target_os = "linux") && browser.bidi().is_none() {
+    if session::personal_account() {
+        linux_park::spawn_idle_stop(park.clone(), browser.clone());
+    } else if cfg!(target_os = "linux") && browser.bidi().is_none() {
         linux_park::spawn(park.clone(), browser.clone(), endpoint);
     }
     Arc::new(LinuxTransport::new(
@@ -352,6 +357,23 @@ impl LinuxTransport {
         }
     }
 
+    /// Personal accounts run the browser only while a token is needed. Starts it when it was stopped
+    /// for being idle and waits until the Teams Free tab has its sign-in cache.
+    async fn start_for_tokens(&self) {
+        if !session::personal_account() || self.browser.is_running().await {
+            return;
+        }
+        app_base::diagnostics::record("browser: starting for tokens");
+        if let Err(error) = self.browser.ensure_running().await {
+            log::warn!("starting the browser for tokens failed: {error}");
+            return;
+        }
+        let deadline = tokio::time::Instant::now() + TOKEN_START_WAIT;
+        while tokio::time::Instant::now() < deadline && !self.browser.teams_has_msal_cache().await {
+            tokio::time::sleep(TOKEN_START_POLL).await;
+        }
+    }
+
     async fn wait_if_busy(&self) {
         let deadline = tokio::time::Instant::now() + RELAUNCH_WAIT;
         while self.browser.is_busy() && tokio::time::Instant::now() < deadline {
@@ -363,6 +385,10 @@ impl LinuxTransport {
 impl session::Transport for LinuxTransport {
     fn check(&self) -> session::BoxFuture<'_, session::Result<()>> {
         Box::pin(async move {
+            if session::personal_account() && !self.browser.is_wanted() {
+                // Stopped on purpose while idle; it starts again on the next token request.
+                return Ok(());
+            }
             let mut init_done = self.init_done.clone();
             let _ = tokio::time::timeout(STARTUP_WAIT, init_done.wait_for(|done| *done)).await;
             let mut down_since: Option<tokio::time::Instant> = None;
@@ -399,6 +425,7 @@ impl session::Transport for LinuxTransport {
             if self.browser.is_visible_managed() {
                 return Ok(None);
             }
+            self.start_for_tokens().await;
             self.park.touch();
             self.inner.open(app, with_events).await
         })
@@ -410,6 +437,7 @@ impl session::Transport for LinuxTransport {
             if self.browser.is_visible_managed() {
                 return Ok(());
             }
+            self.start_for_tokens().await;
             self.park.touch();
             self.inner.wake(app).await
         })

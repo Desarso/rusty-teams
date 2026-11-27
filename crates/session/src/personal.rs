@@ -30,9 +30,58 @@ const WORK_ORIGINS: [&str; 2] = [
     "https://teams.cloud.microsoft",
     "https://teams.microsoft.com",
 ];
-/// The bearers are opaque MSA tickets without a readable expiry; MSAL hands out ~8 hour tokens.
-const BEARER_LIFETIME: Duration = Duration::from_secs(30 * 60);
-const SKYPE_TOKEN_MARGIN: Duration = Duration::from_secs(5 * 60);
+/// The bearers are opaque MSA tickets; their expiry comes from the MSAL cache entry. Without one, assume this.
+const BEARER_FALLBACK_LIFETIME: Duration = Duration::from_secs(30 * 60);
+/// Tokens are renewed this long before they expire, so a request never races the expiry.
+const TOKEN_MARGIN: Duration = Duration::from_secs(5 * 60);
+/// A cached bearer with less left than this is replaced by a refresh grant: a full ~8 hour token lets the
+/// browser stay stopped for most of a working day.
+pub(crate) const BEARER_MIN_LIFETIME: Duration = Duration::from_secs(60 * 60);
+
+/// Answers `{token, expiresOn}` (seconds since the epoch) for the page's `token`, from the MSAL cache entry
+/// or the fetch script's own refresh cache.
+pub(crate) const BEARER_BODY: &str = r#"
+let expiresOn = null;
+for (let index = 0; index < localStorage.length && !expiresOn; index++) {
+  try {
+    const entry = JSON.parse(localStorage.getItem(localStorage.key(index)));
+    if (entry && entry.secret === token && entry.expiresOn) expiresOn = Number(entry.expiresOn);
+  } catch (error) {}
+}
+if (!expiresOn) {
+  const refreshed = Object.values(window.__rustyTeamsTokens || {}).find((entry) => entry.token === token);
+  if (refreshed) expiresOn = Math.floor(refreshed.expires / 1000);
+}
+return {token, expiresOn};
+"#;
+
+/// Process-wide: every session of the app shares the consumer credentials, so the browser is asked once.
+pub(crate) static CREDENTIALS: std::sync::LazyLock<
+    std::sync::Arc<tokio::sync::Mutex<CredentialCache>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// How long until `expires_on` (seconds since the epoch), or `None` without a usable expiry.
+pub(crate) fn lifetime_left(expires_on: Option<u64>) -> Option<Duration> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    expires_on?.checked_sub(now).map(Duration::from_secs)
+}
+
+/// Whether a work-client token request has a Teams Free counterpart. The rest answer locally,
+/// so features Teams Free lacks never start the browser.
+/// `TEAMS_PERSONAL_TOKEN_TTL` (seconds) shortens how long tokens are kept, to exercise the browser restart.
+fn capped(usable: Duration) -> Duration {
+    std::env::var("TEAMS_PERSONAL_TOKEN_TTL")
+        .ok()
+        .and_then(|seconds| seconds.parse().ok())
+        .map_or(usable, |seconds| usable.min(Duration::from_secs(seconds)))
+}
+
+pub(crate) fn is_personal_scope(scope: &Scope) -> bool {
+    *scope == auth_scope() || *scope == mt_scope()
+}
 
 /// Answers `{skypetoken, expiresIn}` for the page's `token` (an `auth.fl` bearer).
 pub(crate) const AUTHZ_BODY: &str = r#"
@@ -231,12 +280,16 @@ impl CredentialCache {
     }
 
     pub fn store_skype(&mut self, token: String, expires_in: Duration) {
-        let usable = expires_in.saturating_sub(SKYPE_TOKEN_MARGIN);
+        let usable = capped(expires_in.saturating_sub(TOKEN_MARGIN));
         self.skype = Some((token, Instant::now() + usable));
     }
 
-    pub fn store_bearer(&mut self, token: String) {
-        self.bearer = Some((token, Instant::now() + BEARER_LIFETIME));
+    /// `lifetime` is what is left of the token; `None` when the cache entry had no expiry.
+    pub fn store_bearer(&mut self, token: String, lifetime: Option<Duration>) {
+        let usable = capped(lifetime.map_or(BEARER_FALLBACK_LIFETIME, |left| {
+            left.saturating_sub(TOKEN_MARGIN)
+        }));
+        self.bearer = Some((token, Instant::now() + usable));
     }
 
     pub fn clear(&mut self) {

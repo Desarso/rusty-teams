@@ -43,6 +43,14 @@ impl Session {
         args: &Value,
         force_refresh: bool,
     ) -> Result<Value> {
+        if crate::personal::personal_account() && !crate::personal::is_personal_scope(scope) {
+            // Teams Free has no such token; answering here keeps the stopped browser stopped.
+            return Err(Error::api(
+                404,
+                &scope.to_string(),
+                Value::String("not available for a personal account".into()),
+            ));
+        }
         let marker_at = FETCH_SCRIPT
             .find(TOKEN_MARKER)
             .expect("fetch.js contains the token marker");

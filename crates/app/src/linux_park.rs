@@ -62,6 +62,31 @@ impl ParkClock {
     }
 }
 
+/// Personal accounts: the app holds its own consumer tokens (bearer and Skype token, ~8 hours), so
+/// instead of parking the tab the whole browser quits after the quiet period. The session transport
+/// starts it again when a token runs out (`LinuxTransport::start_for_tokens`).
+pub fn spawn_idle_stop(clock: Arc<ParkClock>, browser: browser::Browser) {
+    app_base::runtime::handle().spawn(async move {
+        loop {
+            tokio::time::sleep(PARK_POLL).await;
+            if !clock.due(Instant::now()) || browser.is_busy() || browser.is_visible_managed() {
+                continue;
+            }
+            if !browser.is_wanted() || !browser.is_running().await {
+                continue;
+            }
+            // False for a login page and a Teams that has not signed in yet: those keep the browser.
+            if !browser.teams_has_msal_cache().await || !clock.due(Instant::now()) {
+                continue;
+            }
+            match browser.stop().await {
+                Ok(()) => app_base::diagnostics::record("browser: stopped while idle"),
+                Err(error) => log::warn!("stopping the idle browser failed: {error}"),
+            }
+        }
+    });
+}
+
 pub fn spawn(clock: Arc<ParkClock>, browser: browser::Browser, endpoint: &str) {
     let transport = session::CdpTransport::new(endpoint);
     app_base::runtime::handle().spawn(async move {
