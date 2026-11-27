@@ -150,11 +150,13 @@ impl NotificationCenter {
         settings.account = app.read(cx).account_chat_settings().notifications;
         let app_icon = active_appearance::current(cx).app_icon;
         let initial_presence = tray_presence_from(&app.read(cx), false);
-        let tray = if app.read(cx).mode.demo || !settings.show_in_tray {
-            None
-        } else {
-            Tray::new(initial_presence.clone(), app_icon.png())
-        };
+        // One menu bar icon for the app: extra accounts run without one.
+        let tray =
+            if app.read(cx).mode.demo || !settings.show_in_tray || !crate::accounts::is_default() {
+                None
+            } else {
+                Tray::new(initial_presence.clone(), app_icon.png())
+            };
         let last_tray_presence = tray.as_ref().map(|_| initial_presence);
         platform::set_window_icon(window, app_icon.png());
         let appearance_observation = cx.observe_global::<ActiveAppearance>(|this, cx| {
@@ -1259,12 +1261,25 @@ impl NotificationCenter {
             cx.notify();
         }
         self.poll_tray(cx);
-        if single_instance::take_activation() {
-            self.raise_main_window(cx);
+        if crate::accounts::status_due() {
+            self.refresh_badge(cx);
         }
+        // Commands first: an account switch hands over the frame the raised window opens at.
+        let activated = single_instance::take_activation();
         for command in single_instance::take_commands() {
+            if let Some(frame) = command.strip_prefix(crate::accounts::SHOW_COMMAND_PREFIX) {
+                if let Some(frame) = crate::accounts::Frame::decode(frame) {
+                    crate::accounts::set_pending_frame(frame);
+                }
+                crate::accounts::dock_icon(true);
+                continue;
+            }
             self.app
                 .update(cx, |state, cx| state.run_remote_command(&command, cx));
+        }
+        if activated {
+            crate::accounts::dock_icon(true);
+            self.raise_main_window(cx);
         }
     }
 
@@ -1624,8 +1639,10 @@ impl NotificationCenter {
     }
 
     fn raise_main_window(&mut self, cx: &mut Context<Self>) {
+        crate::accounts::dock_icon(true);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if crate::main_window::is_hidden(cx) {
+        if crate::main_window::is_hidden(cx) || crate::accounts::extra_accounts_exist() {
+            // `show` activates the window, or opens a new one when it is gone.
             crate::main_window::show(cx);
             return;
         }
@@ -1655,7 +1672,7 @@ impl NotificationCenter {
         if !shown {
             self.tray = None;
             self.last_tray_presence = None;
-        } else if self.tray.is_none() && !self.demo_mode {
+        } else if self.tray.is_none() && !self.demo_mode && crate::accounts::is_default() {
             let presence = tray_presence_from(self.app.read(cx), !self.unread_mentions.is_empty());
             self.tray = Tray::new(presence, self.app_icon.png());
             self.last_tray_presence = None;
@@ -1690,6 +1707,20 @@ impl NotificationCenter {
         let still_unread = unread_conversation_ids(&state.sidebar);
         self.unread_mentions
             .retain(|conversation_id| still_unread.contains(conversation_id.as_str()));
+        let label = state.directory.me.as_ref().map(|me| {
+            let address = if state.own_email.is_empty() {
+                me.display_name.clone()
+            } else {
+                state.own_email.clone()
+            };
+            let kind = if session::personal_account() {
+                "Personal"
+            } else {
+                "Work"
+            };
+            format!("{address} · {kind}")
+        });
+        crate::accounts::write_status(label, count.min(u32::MAX as usize) as u32);
         let badge = badge_for(count);
         let mention_dot = !self.unread_mentions.is_empty();
         if badge == self.shown_badge && mention_dot == self.shown_mention_dot {

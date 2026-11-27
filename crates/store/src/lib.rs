@@ -44,5 +44,8 @@ pub use models::{
     SyncState, TeamLayoutRecord, TeamRecord, TeamRights, UNKNOWN_USER_NAME, is_bot_id,
 };
 pub use search::{HIGHLIGHT_END, HIGHLIGHT_START};
-pub use store::{DATA_DIR_NAME, Store, default_database_path, report_slow_locks_to};
+pub use store::{
+    DATA_DIR_NAME, Store, data_dir, default_database_path, report_slow_locks_to, root_data_dir,
+    set_account_data_dir,
+};
 pub use text::plain_text;

@@ -3,6 +3,7 @@
     windows_subsystem = "windows"
 )]
 
+mod accounts;
 mod active_appearance;
 mod active_locale;
 mod agent_direct;
@@ -30,7 +31,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use directories::ProjectDirs;
 use gpui_kit::*;
 use store::Store;
 
@@ -48,7 +48,7 @@ const WINDOW_HEIGHT: f32 = 820.;
 const WINDOW_MIN_WIDTH: f32 = 640.;
 const WINDOW_MIN_HEIGHT: f32 = 480.;
 const ENDPOINT_UNREGISTER_TIMEOUT: Duration = Duration::from_millis(800);
-const SINGLE_INSTANCE_NAME: &str = "rusty-teams";
+pub(crate) const SINGLE_INSTANCE_NAME: &str = "rusty-teams";
 #[cfg(windows)]
 const WEBVIEW_FOLDER: &str = "WebView2";
 #[cfg(windows)]
@@ -68,6 +68,7 @@ struct Arguments {
     autostart: bool,
     demo_sync: Option<Duration>,
     remote_command: Option<RemoteCommand>,
+    background: bool,
 }
 
 fn parse_arguments() -> Arguments {
@@ -116,17 +117,37 @@ fn parse_arguments() -> Arguments {
                     .and_then(|value| value.parse().ok())
                     .map(OpenTarget::Channel)
             }
+            accounts::ACCOUNT_FLAG => {
+                let _ = input.next();
+            }
+            accounts::BACKGROUND_FLAG => arguments.background = true,
+            accounts::FRAME_FLAG => {
+                if let Some(frame) = input.next().as_deref().and_then(accounts::Frame::decode) {
+                    accounts::set_pending_frame(frame);
+                }
+            }
             _ => {}
         }
     }
     arguments
 }
 
+/// `--account <id>` picks the account this copy runs; read before anything touches the data folder.
+fn account_argument() -> Option<String> {
+    let mut input = std::env::args().skip(1);
+    while let Some(flag) = input.next() {
+        if flag == accounts::ACCOUNT_FLAG {
+            return input.next();
+        }
+    }
+    None
+}
+
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 
 fn data_path(name: &str) -> PathBuf {
-    ProjectDirs::from("", "", store::DATA_DIR_NAME)
-        .map(|directories| directories.data_local_dir().join(name))
+    store::data_dir()
+        .map(|directory| directory.join(name))
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
@@ -154,18 +175,26 @@ fn transport(
     let _ = database;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if endpoint.is_none() {
-        return linux_browser::start(session::DEFAULT_ENDPOINT);
+        return linux_browser::start(&accounts::endpoint());
     }
     Arc::new(session::CdpTransport::new(
-        endpoint.unwrap_or(session::DEFAULT_ENDPOINT),
+        endpoint.unwrap_or(&accounts::endpoint()),
     ))
 }
 
 fn main_window_options(cx: &App) -> WindowOptions {
     let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);
     let mut options = views::title_bar::window_options();
-    options.window_bounds = Some(WindowBounds::Windowed(bounds));
+    options.window_bounds = Some(
+        accounts::take_pending_frame().map_or(WindowBounds::Windowed(bounds), |frame| {
+            frame.window_bounds()
+        }),
+    );
     options.window_min_size = Some(size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT)));
+    if accounts::take_start_hidden() {
+        options.show = false;
+        options.focus = false;
+    }
     options.app_id = Some(LINUX_APP_ID.to_owned());
     if let Some(titlebar) = options.titlebar.as_mut() {
         titlebar.title = Some(APP_NAME.into());
@@ -199,6 +228,7 @@ fn personal_account_requested() -> bool {
 const PERSONAL_ACCOUNT_FILE: &str = "personal-account";
 
 fn main() {
+    let account_personal = accounts::configure(account_argument().as_deref());
     session::ensure_crypto_provider();
     app_base::version::set_build_version(VERSION_MARKER.trim_start_matches("teams-build:"));
     if let Some(tag) = option_env!("TEAMS_RELEASE_TAG") {
@@ -216,7 +246,7 @@ fn main() {
             .unwrap_or_else(|| data_path(diagnostics::DIAGNOSTICS_FILE)),
     );
     let _ = diagnostics::enable_from_override();
-    let personal = personal_account_requested();
+    let personal = account_personal.unwrap_or_else(personal_account_requested);
     session::set_personal_account(personal);
     if personal {
         diagnostics::record("account: personal (Teams Free at teams.live.com)");
@@ -236,7 +266,8 @@ fn main() {
             .as_ref()
             .map(RemoteCommand::encode)
             .unwrap_or_default();
-        if single_instance::claim(SINGLE_INSTANCE_NAME, relaunched, &command)
+        let instance_name = accounts::instance_name(SINGLE_INSTANCE_NAME, accounts::current_id());
+        if single_instance::claim(&instance_name, relaunched, &command)
             == single_instance::Claim::Forwarded
         {
             return;
@@ -386,7 +417,13 @@ fn main() {
                     launched_by_autostart: arguments.autostart,
                 },
             )));
+            let background = arguments.background;
+            if background {
+                accounts::dock_icon(false);
+                accounts::set_start_hidden();
+            }
             main_window::install(
+                true,
                 move |cx| {
                     let (open_target, startup) = first_open.take().unwrap_or_default();
                     let state = state.clone();
@@ -403,8 +440,16 @@ fn main() {
                     }
                 },
                 cx,
-            )
-            .expect("failed to open window");
+            );
+            if main_window::current(cx).is_none() {
+                panic!("failed to open window");
+            }
+            if background {
+                main_window::hide(cx);
+            }
+            if !arguments.demo {
+                accounts::start_background_accounts(SINGLE_INSTANCE_NAME);
+            }
             cx.on_window_closed(|cx, closed| {
                 if main_window::note_closed(closed, cx) {
                     cx.quit();
@@ -415,10 +460,11 @@ fn main() {
             if !arguments.demo {
                 linux_install::start(cx);
             }
-            if !arguments.demo {
+            // One update check for the app, not one per account.
+            if !arguments.demo && accounts::is_default() {
                 linux_update::start(cx);
             }
-            if !arguments.autostart {
+            if !arguments.autostart && !background {
                 cx.activate(true);
             }
             cx.spawn(async move |cx| {

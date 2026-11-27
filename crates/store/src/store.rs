@@ -28,9 +28,29 @@ fn report_slow_lock(message: String) {
     }
 }
 
+static ACCOUNT_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// The app data folder shared by every account; the first account keeps its files here directly.
+pub fn root_data_dir() -> Option<PathBuf> {
+    ProjectDirs::from("", "", DATA_DIR_NAME)
+        .map(|directories| directories.data_local_dir().to_path_buf())
+}
+
+/// Points [`data_dir`] at another account's folder for the rest of the process. Call before anything
+/// reads or writes app data; a second call is ignored.
+pub fn set_account_data_dir(path: PathBuf) {
+    let _ = ACCOUNT_DATA_DIR.set(path);
+}
+
+/// The data folder of the account this process runs: its caches, settings, logs and images.
+pub fn data_dir() -> Option<PathBuf> {
+    ACCOUNT_DATA_DIR.get().cloned().or_else(root_data_dir)
+}
+
 pub fn default_database_path() -> Result<PathBuf> {
-    let directories = ProjectDirs::from("", "", DATA_DIR_NAME).ok_or(Error::NoDataDirectory)?;
-    Ok(directories.data_dir().join(DATABASE_FILE))
+    Ok(data_dir()
+        .ok_or(Error::NoDataDirectory)?
+        .join(DATABASE_FILE))
 }
 
 pub struct Store {

@@ -18,7 +18,7 @@ pub use bidi_transport::{BidiTransport, session_transport};
 pub use browser::{Browser, RendererState, Status, Timeouts};
 pub use config::{
     Config, ConfigInputs, DEFAULT_PORT, Engine, FIREFOX_PROFILE_NAME, PROFILE_NAME, Platform,
-    windows_path_to_wsl,
+    instance_port, set_instance, windows_path_to_wsl,
 };
 pub use error::BrowserError;
 pub use launch::{

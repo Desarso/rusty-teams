@@ -7,6 +7,19 @@ use crate::error::BrowserError;
 pub const PROFILE_NAME: &str = "rusty-teams-chrome";
 pub const FIREFOX_PROFILE_NAME: &str = "rusty-teams-firefox";
 pub const DEFAULT_PORT: u16 = 9222;
+
+/// Another account of the app: its own browser profile (`<profile>-<suffix>`) on its own debugging port.
+static INSTANCE: std::sync::OnceLock<(String, u16)> = std::sync::OnceLock::new();
+
+/// Runs this process's browser as a separate account. Call before the browser is detected.
+pub fn set_instance(profile_suffix: &str, port: u16) {
+    let _ = INSTANCE.set((profile_suffix.to_owned(), port));
+}
+
+/// The debugging port of this process's browser.
+pub fn instance_port() -> u16 {
+    INSTANCE.get().map_or(DEFAULT_PORT, |(_, port)| *port)
+}
 const CHROME_RELATIVE: &str = r"Google\Chrome\Application\chrome.exe";
 const WINDOWS_VARIABLES: [&str; 4] = ["LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "TEMP"];
 pub(crate) const LINUX_CHROME_NAMES: &[&str] = &[
@@ -155,7 +168,7 @@ impl Config {
         };
         let config = Config::resolve(
             platform,
-            DEFAULT_PORT,
+            instance_port(),
             &ConfigInputs {
                 windows_variables,
                 linux_data_dir,
@@ -165,12 +178,23 @@ impl Config {
         )?;
         let path_variable = crate::host::path_variable();
         let chosen = crate::sign_in_choice::chosen_executable(platform, home_dir.as_deref());
-        Ok(config.select_browser(
+        let config = config.select_browser(
             chosen,
             home_dir.as_deref(),
             &path_variable,
             &crate::host::is_file,
-        ))
+        );
+        Ok(match INSTANCE.get() {
+            Some((suffix, _)) => {
+                let base = if config.engine == Engine::Firefox {
+                    FIREFOX_PROFILE_NAME
+                } else {
+                    PROFILE_NAME
+                };
+                config.with_profile_name(&format!("{base}-{suffix}"))
+            }
+            None => config,
+        })
     }
 
     /// Uses `chosen` as the sign-in browser, else the first Chromium browser, else the first

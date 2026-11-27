@@ -28,9 +28,26 @@ pub fn take_commands() -> Vec<String> {
     std::mem::take(&mut *COMMANDS.lock().unwrap())
 }
 
+/// Asks whether a copy is listening without raising its window.
+const PING: &str = "\u{0}ping";
+
 fn received(message: &[u8]) {
-    queue_command(String::from_utf8_lossy(message).trim());
+    let text = String::from_utf8_lossy(message);
+    if text == PING {
+        return;
+    }
+    queue_command(text.trim());
     ACTIVATION.store(true, Ordering::Release);
+}
+
+/// Delivers `command` to the copy registered as `name`, which raises its window. False when none runs.
+pub fn send(name: &str, command: &str) -> bool {
+    platform::send(name, command)
+}
+
+/// Whether a copy is registered as `name`; it is not raised.
+pub fn is_running(name: &str) -> bool {
+    platform::send(name, PING)
 }
 
 /// `command` travels to the running instance, which queues it for `take_commands`.
@@ -145,6 +162,17 @@ mod platform {
             std::thread::sleep(CONNECT_INTERVAL);
         }
     }
+
+    pub fn send(name: &str, command: &str) -> bool {
+        match OpenOptions::new().write(true).open(pipe_path(name)) {
+            Ok(mut pipe) => {
+                let sent = pipe.write_all(command.as_bytes()).is_ok();
+                let _ = unsafe { FlushFileBuffers(HANDLE(pipe.as_raw_handle())) };
+                sent
+            }
+            Err(_) => false,
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -203,8 +231,13 @@ mod platform {
     }
 
     pub fn notify_primary(name: &str, command: &str) {
-        if let Ok(mut stream) = UnixStream::connect(socket_path(name)) {
-            let _ = stream.write_all(command.as_bytes());
+        send(name, command);
+    }
+
+    pub fn send(name: &str, command: &str) -> bool {
+        match UnixStream::connect(socket_path(name)) {
+            Ok(mut stream) => stream.write_all(command.as_bytes()).is_ok(),
+            Err(_) => false,
         }
     }
 }

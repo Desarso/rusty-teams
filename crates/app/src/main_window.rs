@@ -20,7 +20,9 @@ pub struct MainWindow {
 impl Global for MainWindow {}
 
 /// Opens the first main window with `open` and remembers how to open the next one.
+/// With `open_now` false the app starts without a window (an account running in the background).
 pub fn install(
+    open_now: bool,
     open: impl Fn(&mut App) -> Option<AnyWindowHandle> + 'static,
     cx: &mut App,
 ) -> Option<AnyWindowHandle> {
@@ -30,6 +32,9 @@ pub fn install(
         open: open.clone(),
         hiding: false,
     });
+    if !open_now {
+        return None;
+    }
     let handle = open(cx);
     cx.global_mut::<MainWindow>().handle = handle;
     handle
@@ -63,6 +68,15 @@ pub fn hide(cx: &mut App) {
             .is_err()
         {
             note_closed(handle.window_id(), cx);
+            return;
+        }
+        // A window that was never shown (a background account's first one) reports no close, so
+        // forget it here; the close notice that may still follow then matches no handle.
+        if let Some(main) = main_mut(cx)
+            && main.handle.map(|current| current.window_id()) == Some(handle.window_id())
+        {
+            main.handle = None;
+            main.hiding = false;
         }
     });
 }

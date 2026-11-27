@@ -1793,6 +1793,15 @@ status_menu:
   set_status_message:
     en: Set status message
     de: Statusmeldung festlegen
+  add_personal_account:
+    en: Add personal account
+    de: Privates Konto hinzufügen
+  add_work_account:
+    en: Add work or school account
+    de: Geschäfts- oder Schulkonto hinzufügen
+  remove_account:
+    en: Remove this account
+    de: Dieses Konto entfernen
   resume_notifications:
     en: Resume notifications
     de: Benachrichtigungen fortsetzen

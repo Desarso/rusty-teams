@@ -125,8 +125,7 @@ pub fn classify_core_error(error: &teams_core::Error) -> ConnectionState {
 }
 
 fn image_directory() -> Option<std::path::PathBuf> {
-    directories::ProjectDirs::from("", "", store::DATA_DIR_NAME)
-        .map(|directories| directories.data_local_dir().join(IMAGE_DIRECTORY))
+    store::data_dir().map(|directory| directory.join(IMAGE_DIRECTORY))
 }
 
 fn shorten(text: &str) -> String {

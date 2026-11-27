@@ -202,7 +202,8 @@ fn status_menu(
             header(&header_context, cx)
         }))
         .separator();
-    org_items(popup, &context.app, cx)
+    let popup = org_items(popup, &context.app, cx);
+    account_items(popup, cx)
         .submenu_with_icon(
             Some(status_icon(context.summary.presence)),
             row_label,
@@ -219,6 +220,54 @@ fn status_menu(
                     message_app.update(cx, |state, cx| state.request_status_message(cx));
                 }),
         )
+}
+
+/// One row per account (each runs as its own copy of the app, see `crate::accounts`), the open
+/// one checked and the others with their unread count, then the rows that add one. Picking another
+/// account shows its window in place of this one.
+fn account_items(popup: PopupMenu, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    let _ = cx;
+    let rows = crate::accounts::entries().unwrap_or_default();
+    let popup = rows.into_iter().fold(popup, |popup, row| {
+        let id = row.id.clone();
+        popup.item(
+            PopupMenuItem::element(move |_, _| {
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .items_center()
+                    .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
+                    .when(row.unread > 0, |line| {
+                        line.child(count_badge(row.unread, false))
+                    })
+            })
+            .checked(row.current)
+            .on_click(move |_, window, cx| {
+                crate::accounts::switch_to(&id, crate::SINGLE_INSTANCE_NAME, window, cx);
+            }),
+        )
+    });
+    popup
+        .item(
+            PopupMenuItem::new(tr("status_menu.add_personal_account"))
+                .icon(menu_icon(IconName::Plus))
+                .on_click(|_, window, cx| crate::accounts::add_and_open(true, window, cx)),
+        )
+        .item(
+            PopupMenuItem::new(tr("status_menu.add_work_account"))
+                .icon(menu_icon(IconName::Plus))
+                .on_click(|_, window, cx| crate::accounts::add_and_open(false, window, cx)),
+        )
+        .when(!crate::accounts::is_default(), |popup| {
+            popup.item(
+                PopupMenuItem::new(tr("status_menu.remove_account"))
+                    .icon(menu_icon(IconName::Close))
+                    .on_click(|_, window, cx| {
+                        crate::accounts::remove_current(crate::SINGLE_INSTANCE_NAME, window, cx)
+                    }),
+            )
+        })
+        .separator()
 }
 
 /// One row per organization of the account, the open one checked and the others with their

@@ -293,6 +293,8 @@ dependencies = [
  "image",
  "log",
  "mcp",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "regex",
  "serde",
  "serde_json",
