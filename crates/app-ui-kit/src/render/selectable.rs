@@ -12,7 +12,10 @@ use super::blocks::{CODE_PADDING, EMOJI_PLACEHOLDER};
 use super::hooks::{open_link, open_profile_link};
 use super::link_tooltip::LinkTooltip;
 
-pub(super) const TIME_ROOM: char = '\u{2007}';
+/// The padding glyph that keeps room for the message time. A no-break space: the UI font has it (the
+/// figure space it replaced is missing from Google Sans Flex, so its fallback width varied by platform), and
+/// the wrapper keeps it glued to the last word, which then moves to a new line together with the time.
+pub const TIME_ROOM: char = '\u{00A0}';
 pub(super) const HIT_SLOP: f32 = 12.;
 
 #[derive(Clone)]

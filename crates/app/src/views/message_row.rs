@@ -87,7 +87,10 @@ const IMPORTANCE_LABEL_SIZE: f32 = 12.;
 const IMPORTANCE_LINE_HEIGHT: f32 = 16.;
 const COMPACT_IMPORTANCE_LINE_HEIGHT: f32 = 14.;
 pub(super) const BUBBLE_PADDING_X: f32 = 12.;
-const FIGURE_SPACE_WIDTH: f32 = 7.4;
+/// Fallbacks when the font cannot be measured: Google Sans Flex's no-break space at body size and an average
+/// glyph of the time at meta size.
+const ROOM_GLYPH_FALLBACK_WIDTH: f32 = 3.3;
+const META_GLYPH_FALLBACK_WIDTH: f32 = 7.;
 const PULSE_PERIOD: Duration = Duration::from_millis(1600);
 const RECEIPT_FADE_PERIOD: Duration = Duration::from_millis(600);
 pub const JUMP_HIGHLIGHT_PERIOD: Duration = Duration::from_millis(2400);
@@ -332,7 +335,7 @@ fn bubble(
     let padded_blocks = if has_reactions || trailing_content || jumbo.is_some() {
         None
     } else {
-        with_meta_room(&row.blocks, meta_room(row, own, saved))
+        with_meta_room(&row.blocks, meta_room(row, own, saved, cx))
     };
     let meta_inline = has_text(row) && padded_blocks.is_some();
     if let Some(jumbo) = jumbo {
@@ -632,8 +635,24 @@ pub fn render_skeleton_row(skeleton: &Skeleton, index: usize) -> AnyElement {
         .into_any_element()
 }
 
-fn meta_room(row: &MessageRow, own: bool, saved: bool) -> usize {
-    let mut width = 12. + row.time.chars().count() as f32 * 6.;
+/// How many [`crate::render::TIME_ROOM`] glyphs the last line needs so the inline time does not cover its text,
+/// measured in the UI font: a fixed per-glyph guess fell short where the font lacks the padding glyph.
+fn meta_room(row: &MessageRow, own: bool, saved: bool, cx: &App) -> usize {
+    let text_system = cx.text_system();
+    let font_id = text_system.resolve_font(&font(theme::font_family()));
+    let advance = |glyph: char, size: f32| {
+        text_system
+            .advance(font_id, px(size), glyph)
+            .ok()
+            .map(|advance| f32::from(advance.width))
+            .filter(|width| *width > 0.)
+    };
+    let time: f32 = row
+        .time
+        .chars()
+        .map(|glyph| advance(glyph, META_SIZE).unwrap_or(META_GLYPH_FALLBACK_WIDTH))
+        .sum();
+    let mut width = 12. + time;
     if saved {
         width += SAVED_MARK_SIZE + 4.;
     }
@@ -643,7 +662,9 @@ fn meta_room(row: &MessageRow, own: bool, saved: bool) -> usize {
     if own {
         width += META_CHECK_SIZE + 4.;
     }
-    (width / FIGURE_SPACE_WIDTH).ceil() as usize
+    let room_glyph =
+        advance(crate::render::TIME_ROOM, BODY_SIZE).unwrap_or(ROOM_GLYPH_FALLBACK_WIDTH);
+    (width / room_glyph).ceil() as usize
 }
 
 fn with_meta_room(blocks: &[Block], room: usize) -> Option<Vec<Block>> {

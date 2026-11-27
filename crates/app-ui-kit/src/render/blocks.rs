@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use super::selectable::TIME_ROOM;
+
 use teams_core::{FontSize, PROFILE_LINK_PREFIX, Span};
 
 pub const IMAGE_PLACEHOLDER: &str = "[image]";
@@ -138,10 +140,11 @@ impl Inline {
             .collect()
     }
 
+    /// Pads the end with `width_in_spaces` [`TIME_ROOM`] glyphs, room for the message time to sit on the last line.
     pub fn with_trailing_room(&self, width_in_spaces: usize) -> Inline {
         let mut padded = self.clone();
         padded.push(
-            &"\u{2007}".repeat(width_in_spaces),
+            &TIME_ROOM.to_string().repeat(width_in_spaces),
             StyleFlags::default(),
             None,
         );
