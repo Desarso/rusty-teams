@@ -27,6 +27,8 @@ pub const SHOW_COMMAND_PREFIX: &str = "account-show:";
 /// The answer to a show: the new window is up, so the sender's window can go.
 pub const HIDE_COMMAND: &str = "account-hide";
 /// A copy started for a switch tells this copy to hide once its window is up.
+/// Asks a copy to quit: quitting one account quits them all, so the app can be launched again.
+pub const QUIT_COMMAND: &str = "account-quit";
 pub const HAND_BACK_FLAG: &str = "--hand-back";
 /// Tiling window managers (AeroSpace, yabai) place a new window on the focused workspace. Hiding the
 /// old window first would move the focus elsewhere before the new one appears, so the old window
@@ -380,6 +382,41 @@ pub fn hide_for_switch(cx: &mut App) {
     }
     crate::main_window::hide(cx);
     dock_icon(false);
+}
+
+static QUIT_SENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The app is quitting: quit the other accounts too. A hidden copy left running would keep macOS
+/// from launching the app again, since a launch only re-activates the running copy.
+pub fn quit_others(base_instance_name: &str) {
+    if REMOVING.load(std::sync::atomic::Ordering::SeqCst)
+        || QUIT_SENT.swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        return;
+    }
+    let mut ids = vec![DEFAULT_ID.to_owned()];
+    ids.extend(extra_accounts().into_iter().map(|account| account.id));
+    for id in ids.into_iter().filter(|id| id != current_id()) {
+        single_instance::send(&instance_name(base_instance_name, &id), QUIT_COMMAND);
+    }
+}
+
+/// Another copy is quitting the app.
+pub fn quit_for_other(cx: &mut App) {
+    QUIT_SENT.store(true, std::sync::atomic::Ordering::SeqCst);
+    cx.quit();
+}
+
+/// The app icon was clicked (or the app launched again). A copy without a window passes it to the
+/// first account, starting it when it is not running; a copy with one raises it.
+pub fn reopen(base_instance_name: &str, cx: &mut App) {
+    if is_default() || !crate::main_window::is_hidden(cx) {
+        single_instance::request_activation();
+        return;
+    }
+    if !single_instance::send(&instance_name(base_instance_name, DEFAULT_ID), "") {
+        spawn(DEFAULT_ID, None, false, None);
+    }
 }
 
 /// The frame the next main window opens at, when another copy handed one over.

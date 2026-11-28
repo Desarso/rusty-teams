@@ -367,11 +367,13 @@ fn main() {
         application = application.with_http_client(Arc::new(http_client));
     }
 
+    application.on_reopen(|cx| accounts::reopen(SINGLE_INSTANCE_NAME, cx));
     application
         .with_assets(app_base::assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             cx.on_app_quit(|_| {
+                accounts::quit_others(SINGLE_INSTANCE_NAME);
                 updater::exit_after_grace();
                 async {}
             })

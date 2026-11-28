@@ -1265,8 +1265,12 @@ impl NotificationCenter {
             self.refresh_badge(cx);
         }
         // Commands first: an account switch hands over the frame the raised window opens at.
-        let activated = single_instance::take_activation();
+        let mut activated = single_instance::take_activation();
         for command in single_instance::take_commands() {
+            if command == crate::accounts::QUIT_COMMAND {
+                crate::accounts::quit_for_other(cx);
+                return;
+            }
             if let Some(payload) = command.strip_prefix(crate::accounts::SHOW_COMMAND_PREFIX) {
                 let (frame, sender) = crate::accounts::parse_show(payload);
                 if let Some(frame) = frame {
@@ -1279,6 +1283,8 @@ impl NotificationCenter {
                 continue;
             }
             if command == crate::accounts::HIDE_COMMAND {
+                // Every command raises the window on arrival; this one must not.
+                activated = false;
                 crate::accounts::hide_for_switch(cx);
                 continue;
             }

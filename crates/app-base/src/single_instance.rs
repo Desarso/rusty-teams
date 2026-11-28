@@ -14,6 +14,11 @@ pub enum Claim {
     Forwarded,
 }
 
+/// Raises this copy's window on the next tick, as if it were launched again.
+pub fn request_activation() {
+    ACTIVATION.store(true, Ordering::Release);
+}
+
 pub fn take_activation() -> bool {
     ACTIVATION.swap(false, Ordering::AcqRel)
 }
