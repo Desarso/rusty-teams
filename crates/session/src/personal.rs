@@ -156,6 +156,8 @@ pub(crate) enum Credential {
     Bearer,
     /// CSA: `x-skypetoken` alone.
     SkypeHeader,
+    /// Calling (flightproxy, relay tokens): `X-Skypetoken`, without the work tenant's routing headers.
+    Calling,
 }
 
 /// The Teams Free address of a work-client URL and the credential it takes, or `None` when Teams Free has no such service.
@@ -175,9 +177,16 @@ pub(crate) fn route(url: &str) -> Option<(String, Credential)> {
     if let Some(rest) = ng_msg_rest(url) {
         return Some((format!("{CHATSVC}{rest}"), Credential::Skype));
     }
+    if let Some(routed) = calling_route(url) {
+        return Some((routed, Credential::Calling));
+    }
     let path = WORK_ORIGINS
         .iter()
         .find_map(|origin| url.strip_prefix(origin))?;
+    if url.starts_with("https://teams.microsoft.com/registrar/") {
+        // The calling endpoint registers here, as Teams Free does.
+        return Some((url.to_owned(), Credential::Calling));
+    }
     if let Some(rest) = path.strip_prefix("/registrar/") {
         return Some((
             format!("https://edge.skype.com/registrar/{rest}"),
@@ -204,6 +213,41 @@ pub(crate) fn route(url: &str) -> Option<(String, Credential)> {
         )),
         _ => None,
     }
+}
+
+/// Teams Free calls go through the consumer flightproxy (`cp` in place of the work `ep`).
+const PERSONAL_FLIGHTPROXY: &str = "https://api.flightproxy.skype.com/api/v2";
+const PERSONAL_RELAY_TOKENS: &str = "https://edge.skype.com/trap/tokens";
+
+fn calling_route(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let flightproxy = host.ends_with(".flightproxy.teams.microsoft.com")
+        || host.ends_with(".flightproxy.skype.com");
+    if flightproxy
+        && host
+            .split('.')
+            .next()
+            .is_some_and(|label| label.starts_with("api"))
+    {
+        let path = path.strip_prefix("/api/v2")?;
+        if let Some(query) = path
+            .strip_prefix("/epconv")
+            .or(path.strip_prefix("/cpconv"))
+        {
+            return Some(format!("{PERSONAL_FLIGHTPROXY}/cpconv{query}"));
+        }
+        let backend = path.strip_prefix("/ep/").or(path.strip_prefix("/cp/"))?;
+        return Some(format!("{PERSONAL_FLIGHTPROXY}/cp/{backend}"));
+    }
+    let work_origin = matches!(host, "teams.microsoft.com" | "teams.cloud.microsoft");
+    if work_origin && (path == "/trap/tokens" || path.starts_with("/trap/tokens?")) {
+        return Some(format!(
+            "{PERSONAL_RELAY_TOKENS}{}",
+            &path["/trap/tokens".len()..]
+        ));
+    }
+    None
 }
 
 fn personal_path(path: &str) -> Option<Credential> {
@@ -338,6 +382,19 @@ pub(crate) fn rewrite(
         Credential::SkypeHeader => {
             headers.push(("x-skypetoken".into(), credentials.skype.clone()));
         }
+        Credential::Calling => {
+            headers.retain(|(name, _)| {
+                ![
+                    "ms-teams-region",
+                    "ms-teams-partition",
+                    "x-ms-client-type",
+                    "x-ms-client-version",
+                ]
+                .iter()
+                .any(|work_only| name.eq_ignore_ascii_case(work_only))
+            });
+            headers.push(("X-Skypetoken".into(), credentials.skype.clone()));
+        }
     }
     Request {
         url,
@@ -429,6 +486,32 @@ mod tests {
             "mri": "8:live:.cid.48cd", "displayName": "Ann", "email": "ann@example.com"}}));
         assert_eq!(body["id"], "live:.cid.48cd");
         assert_eq!(body["userPrincipalName"], "ann@example.com");
+    }
+
+    #[test]
+    fn calls_go_through_the_consumer_flightproxy() {
+        let route_of = |url: &str| {
+            route(url).map(|(url, credential)| (url, credential == Credential::Calling))
+        };
+        assert_eq!(
+            route_of("https://api-emea.flightproxy.teams.microsoft.com/api/v2/epconv"),
+            Some((
+                "https://api.flightproxy.skype.com/api/v2/cpconv".into(),
+                true
+            ))
+        );
+        assert_eq!(
+            route_of("https://api.flightproxy.teams.microsoft.com/api/v2/ep/cc-usea-02-prod-aks.cc.skype.com/cc/v1/incoming/1/t/2/accept?i=3"),
+            Some(("https://api.flightproxy.skype.com/api/v2/cp/cc-usea-02-prod-aks.cc.skype.com/cc/v1/incoming/1/t/2/accept?i=3".into(), true))
+        );
+        assert_eq!(
+            route_of("https://teams.microsoft.com/trap/tokens"),
+            Some(("https://edge.skype.com/trap/tokens".into(), true))
+        );
+        assert_eq!(
+            route_of("https://evil.flightproxy.teams.microsoft.com.example/api/v2/epconv"),
+            None
+        );
     }
 
     #[test]

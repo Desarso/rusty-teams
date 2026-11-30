@@ -507,7 +507,7 @@ async fn drive(
     state: &mut CallState,
     report: &mut CallReport,
 ) -> Result<()> {
-    let own_mri = format!("8:orgid:{}", inner.identity.object_id);
+    let own_mri = session::user_mri(&inner.identity.object_id);
     control.send(CallUpdate::OwnIdentity {
         mri: own_mri.clone(),
     });

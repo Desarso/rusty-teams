@@ -30,6 +30,9 @@ const ALLOWED_HOST_SUFFIXES: [&str; 2] =
 const BACKEND_SUFFIX: &str = ".skype.com";
 const AUTHZ_SCOPE_NAME: &str = "authorization.readwrite";
 const FLIGHTPROXY_EP: &str = "https://api.flightproxy.teams.microsoft.com/api/v2/ep";
+const PERSONAL_FLIGHTPROXY_HOST: &str = "api.flightproxy.skype.com";
+/// Teams Free marks the calls it places.
+const PERSONAL_APPLICATION_TYPE: &str = "TFL";
 const CONVERSATION_LINK_NAMES: [&str; 11] = [
     "conversationEnd",
     "conversationUpdate",
@@ -177,6 +180,10 @@ fn is_backend_host(host: &str) -> bool {
 /// Push links may name a backend host directly; the browser always reaches those through flightproxy.
 pub fn routed_url(url: &str) -> Result<String> {
     let host = host_of(url)?;
+    if session::personal_account() && host == PERSONAL_FLIGHTPROXY_HOST {
+        // Teams Free links already point at its flightproxy.
+        return Ok(url.to_owned());
+    }
     if !is_backend_host(host) {
         ensure_teams_url(url)?;
         return Ok(url.to_owned());
@@ -1066,7 +1073,10 @@ impl InviteTarget {
     pub fn is_one_to_one(&self) -> bool {
         match self {
             InviteTarget::People { callees, thread_id } => {
-                callees.len() == 1 && thread_id.ends_with(ONE_TO_ONE_THREAD_SUFFIX)
+                // Teams Free places a 1:1 call without its chat, whatever the thread looks like.
+                callees.len() == 1
+                    && (thread_id.ends_with(ONE_TO_ONE_THREAD_SUFFIX)
+                        || session::personal_account())
             }
             InviteTarget::Echo | InviteTarget::Meeting(_) => false,
         }
@@ -1116,6 +1126,9 @@ pub fn epconv_body(invitation: &Invitation<'_>) -> Value {
     });
     if matches!(target, InviteTarget::Echo) {
         request["scenario"] = json!("UserInitiatedTestCall");
+    }
+    if session::personal_account() {
+        request["applicationType"] = json!(PERSONAL_APPLICATION_TYPE);
     }
     let (meeting_info, meeting_data) = match target {
         InviteTarget::Meeting(meeting) => (
@@ -1534,7 +1547,7 @@ pub async fn ensure_echo_bot_thread(session: &Session, self_object_id: &str) -> 
     if let Some(thread_id) = find_echo_bot_thread(session, self_object_id).await? {
         return Ok(thread_id);
     }
-    let self_mri = format!("8:orgid:{self_object_id}");
+    let self_mri = session::user_mri(self_object_id);
     match chatsvc::ThreadMembers::with_region(session, CHATSVC_REGION)
         .create_one_to_one(&[self_mri, ECHO_BOT_MRI.to_owned()])
         .await

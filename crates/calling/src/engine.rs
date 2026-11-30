@@ -187,7 +187,7 @@ impl Inner {
 
     pub(crate) fn participant(&self, participant_id: &str) -> Participant {
         Participant {
-            mri: format!("8:orgid:{}", self.identity.object_id),
+            mri: session::user_mri(&self.identity.object_id),
             display_name: self.identity.display_name.clone(),
             endpoint_id: self.endpoint().endpoint_id,
             participant_id: participant_id.to_owned(),

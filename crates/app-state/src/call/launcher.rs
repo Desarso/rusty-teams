@@ -41,11 +41,6 @@ impl CallLauncher {
             default_camera: Mutex::new(DeviceChoice::SystemDefault),
             default_mic: Mutex::new(MicSettings::default()),
         });
-        if session::personal_account() {
-            // Teams Free calling runs on other services; the work call engine has no tokens there.
-            crate::diagnostics::record("calls: off for a personal account");
-            return launcher;
-        }
         let running = launcher.clone();
         crate::runtime::handle().spawn(async move {
             let (engine, mut events) = start_with_retry(

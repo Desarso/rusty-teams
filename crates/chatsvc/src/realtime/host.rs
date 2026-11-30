@@ -10,13 +10,16 @@ const TROUTER_DOMAIN: &str = ".trouter.teams.microsoft.com";
 pub const PERSONAL_TROUTER_HOST: &str = "go.trouter.skype.com";
 const PERSONAL_TROUTER_DOMAIN: &str = ".trouter.skype.com";
 
-/// The bearer is sent to this host, so only Microsoft Trouter names pass.
+/// Teams Free rings calls on the work Trouter, signed in with the Skype token.
+pub const PERSONAL_CALLING_TROUTER_HOST: &str = "go.trouter.teams.microsoft.com";
+
+/// The token is sent to this host, so only Microsoft Trouter names pass.
 pub fn is_trouter_host(host: &str) -> bool {
-    let domain = if session::personal_account() {
-        PERSONAL_TROUTER_DOMAIN
-    } else {
-        TROUTER_DOMAIN
-    };
+    in_domain(host, TROUTER_DOMAIN)
+        || (session::personal_account() && in_domain(host, PERSONAL_TROUTER_DOMAIN))
+}
+
+fn in_domain(host: &str, domain: &str) -> bool {
     host.len() > domain.len()
         && host.ends_with(domain)
         && host.bytes().all(|byte| {
@@ -36,7 +39,12 @@ fn authz_scope() -> Scope {
 
 pub(super) async fn resolve(session: &Session, config: &RealtimeConfig) -> String {
     if session::personal_account() {
-        return PERSONAL_TROUTER_HOST.to_owned();
+        let host = if config.ringable {
+            PERSONAL_CALLING_TROUTER_HOST
+        } else {
+            PERSONAL_TROUTER_HOST
+        };
+        return host.to_owned();
     }
     if let Some(host) = config.host.as_deref().filter(|host| is_trouter_host(host)) {
         return host.to_owned();

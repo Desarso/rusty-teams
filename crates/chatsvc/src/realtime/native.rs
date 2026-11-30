@@ -19,6 +19,17 @@ use super::host::ic3_scope;
 use super::runner::CallbackPipes;
 
 const REGISTRAR: &str = "https://teams.cloud.microsoft/registrar/prod/V2/registrations";
+/// Teams Free registers its calling endpoint here (the chat worker goes to the consumer registrar).
+const PERSONAL_CALLING_REGISTRAR: &str =
+    "https://teams.microsoft.com/registrar/prod/v2/registrations";
+
+fn registrar(ringable: bool) -> &'static str {
+    if ringable && session::personal_account() {
+        PERSONAL_CALLING_REGISTRAR
+    } else {
+        REGISTRAR
+    }
+}
 const UI_VERSION: &str = "1415/26091712213";
 const CLIENT_VERSION: &str = "2026.36.01.1";
 const PING_EVERY: Duration = Duration::from_secs(30);
@@ -65,10 +76,17 @@ pub(super) fn parse_frame(text: &str) -> Option<Frame<'_>> {
 }
 
 pub(super) fn socket_url(host: &str, endpoint_id: &str, correlation: &str, now_ms: u128) -> String {
+    // Teams Free connects its calling socket as the SkypeSpaces client of teams.live.com.
+    let personal_calling = session::personal_account() && host.ends_with(".teams.microsoft.com");
+    let (user_agent, domain) = if personal_calling {
+        ("SkypeSpaces", "&dom=teams.live.com")
+    } else {
+        ("TeamsCDL", "")
+    };
     let client_info =
-        json!({"cv": CLIENT_VERSION, "ua": "TeamsCDL", "hr": "", "v": UI_VERSION}).to_string();
+        json!({"cv": CLIENT_VERSION, "ua": user_agent, "hr": "", "v": UI_VERSION}).to_string();
     format!(
-        "wss://{host}/v4/c?tc={}&timeout=40&epid={endpoint_id}&ccid=&cor_id={correlation}&con_num={now_ms}_0",
+        "wss://{host}/v4/c?tc={}&timeout=40&epid={endpoint_id}&ccid={domain}&cor_id={correlation}&con_num={now_ms}_0",
         percent_encode(&client_info)
     )
 }
@@ -101,15 +119,25 @@ pub(super) fn registration_body(ringable: bool, endpoint_id: &str, surl: &str) -
     if ringable {
         description["productContext"] = json!("");
     }
-    if session::personal_account() && !ringable {
-        // Teams Free (TFL) pushes chat events only to its own worker template.
-        description["templateKey"] = json!("TeamsCDLWebWorker_2.7");
-        description["productContext"] = json!("TFL");
+    let mut transport_context = "";
+    if session::personal_account() {
+        if ringable {
+            // Teams Free rings calls only on its own calling template, tagged TFL on the transport.
+            description["templateKey"] = json!("TFLSkypeSpacesWeb_2.0");
+            description
+                .as_object_mut()
+                .map(|fields| fields.remove("productContext"));
+            transport_context = "TFL";
+        } else {
+            // Teams Free (TFL) pushes chat events only to its own worker template.
+            description["templateKey"] = json!("TeamsCDLWebWorker_2.7");
+            description["productContext"] = json!("TFL");
+        }
     }
     json!({
         "clientDescription": description,
         "registrationId": endpoint_id, "nodeId": "",
-        "transports": {"TROUTER": [{"context": "", "path": surl, "ttl": 3600}]},
+        "transports": {"TROUTER": [{"context": transport_context, "path": surl, "ttl": 3600}]},
     })
 }
 
@@ -752,7 +780,7 @@ impl NativeTrouter {
         }
         let mut request = Request::with_body(
             Method::Post,
-            REGISTRAR,
+            registrar(self.config.ringable),
             registration_body(self.config.ringable, &self.endpoint_id, &self.surl),
         );
         request.headers.extend([
@@ -781,7 +809,11 @@ impl NativeTrouter {
         if self.registered_at.is_none() {
             return;
         }
-        let mut request = Request::get(format!("{REGISTRAR}/{}", self.endpoint_id));
+        let mut request = Request::get(format!(
+            "{}/{}",
+            registrar(self.config.ringable),
+            self.endpoint_id
+        ));
         request.method = Method::Delete;
         request
             .headers
